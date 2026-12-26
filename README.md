@@ -29,10 +29,11 @@ They also link to and from the C++ libraries of
 [cc-rules](https://github.com/please-build/cc-rules): see
 [C++ libraries and programs](#c-libraries-and-programs).
 
-## Installing
+## Basic usage
+
+First add the plugin to your project. In `plugins/BUILD`:
 
 ```python
-# plugins/BUILD
 plugin_repo(
     name = "cuda",
     owner = "becomeliminal",
@@ -41,26 +42,19 @@ plugin_repo(
 )
 ```
 
+Then add the plugin config to your `.plzconfig`:
+
 ```ini
-# .plzconfig
 [Plugin "cuda"]
 Target = //plugins:cuda
 CudaVersion = 13.2.1
 Archs = sm_90
 ```
 
-```python
-# any BUILD file
-subinclude("///cuda//build_defs:cuda")
-```
-
 `Archs` is the GPU generation to compile for: `sm_90` is Hopper (H100). Use
-your own GPU's, or repeat the key for several. Every setting is under
-[Configuration](#configuration).
+your own GPU's, or repeat the key for several.
 
-## Example
-
-A program with one kernel:
+You can then compile a CUDA program like so:
 
 ```c++
 // hello/main.cu
@@ -94,10 +88,34 @@ cuda_binary(
 )
 ```
 
-`plz build //hello` builds it on a machine with no GPU. `plz run //hello`, on
-one with a GPU, prints `42`.
+`plz build //hello` builds it, on a machine with or without a GPU. On one with a
+GPU, `plz run //hello` prints `42`.
 
-## Requirements
+Kernels that several programs share go in a `cuda_library`, and a `cuda_test`
+runs them on a GPU:
+
+```python
+# kernels/BUILD
+subinclude("///cuda//build_defs:cuda")
+
+cuda_library(
+    name = "kernels",
+    srcs = ["kernels.cu"],
+    hdrs = ["kernels.h"],
+    visibility = ["PUBLIC"],
+)
+
+cuda_test(
+    name = "kernels_test",
+    srcs = [],
+    main = "kernels_test.cu",
+    deps = [":kernels"],
+)
+```
+
+Each rule has its own section below.
+
+## Compatibility
 
 - Please 17.34.0 or later.
 - Linux on x86-64, to build on or as the remote execution workers. NVIDIA's
