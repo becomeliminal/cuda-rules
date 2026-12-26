@@ -29,46 +29,41 @@ They also link to and from the C++ libraries of
 [cc-rules](https://github.com/please-build/cc-rules): see
 [C++ libraries and programs](#c-libraries-and-programs).
 
-## Requirements
+## Installing
 
-- Please 17.34.0 or later.
-- Linux on x86-64, to build on or as the remote execution workers. NVIDIA's
-  toolkit and the compilers are programs for it.
-- `curl`, `tar` and `xz`, which download and unpack them.
-- About 5 GB of disk, or 6 GB with clang. The first build downloads 2.0 GB of
-  toolkit ([80 MB](#cuda_toolkit) without the math libraries) and 93 MB of gcc,
-  and, only when a target asks for it, 2.0 GB of clang.
-- To run what you build: a GPU and NVIDIA's driver.
-
-The toolkit is downloaded from NVIDIA, under the licence it ships with.
-
-## Quick start
-
-In an empty directory, this makes a repository with one CUDA program:
-
-```sh
-mkdir -p plugins hello
-
-cat > .plzconfig <<'EOF'
-[Please]
-Version = 17.34.0
-
-[Plugin "cuda"]
-Target = //plugins:cuda
-CudaVersion = 13.2.1
-Archs = sm_90
-EOF
-
-cat > plugins/BUILD <<'EOF'
+```python
+# plugins/BUILD
 plugin_repo(
     name = "cuda",
     owner = "becomeliminal",
     plugin = "cuda-rules",
     revision = "v1.0.0",
 )
-EOF
+```
 
-cat > hello/main.cu <<'EOF'
+```ini
+# .plzconfig
+[Plugin "cuda"]
+Target = //plugins:cuda
+CudaVersion = 13.2.1
+Archs = sm_90
+```
+
+```python
+# any BUILD file
+subinclude("///cuda//build_defs:cuda")
+```
+
+`Archs` is the GPU generation to compile for: `sm_90` is Hopper (H100). Use
+your own GPU's, or repeat the key for several. Every setting is under
+[Configuration](#configuration).
+
+## Example
+
+A program with one kernel:
+
+```c++
+// hello/main.cu
 #include <cstdio>
 
 __global__ void answer(int* out) { *out = 42; }
@@ -86,9 +81,10 @@ int main() {
   std::printf("%d\n", host);
   return 0;
 }
-EOF
+```
 
-cat > hello/BUILD <<'EOF'
+```python
+# hello/BUILD
 subinclude("///cuda//build_defs:cuda")
 
 cuda_binary(
@@ -96,20 +92,23 @@ cuda_binary(
     srcs = [],
     main = "main.cu",
 )
-EOF
-
-plz build //hello
 ```
 
-`Archs` is the GPU generation to compile for: `sm_90` is Hopper (H100). Use
-your own GPU's, or repeat the key for several. Then, on a machine with that GPU:
+`plz build //hello` builds it on a machine with no GPU. `plz run //hello`, on
+one with a GPU, prints `42`.
 
-```sh
-plz run //hello
-```
+## Requirements
 
-It prints `42`. In an existing repository, add the `[Plugin "cuda"]` section and
-the `plugin_repo` to what you have.
+- Please 17.34.0 or later.
+- Linux on x86-64, to build on or as the remote execution workers. NVIDIA's
+  toolkit and the compilers are programs for it.
+- `curl`, `tar` and `xz`, which download and unpack them.
+- About 5 GB of disk, or 6 GB with clang. The first build downloads 2.0 GB of
+  toolkit ([80 MB](#cuda_toolkit) without the math libraries) and 93 MB of gcc,
+  and, only when a target asks for it, 2.0 GB of clang.
+- To run what you build: a GPU and NVIDIA's driver.
+
+The toolkit is downloaded from NVIDIA, under the licence it ships with.
 
 ## How it works
 
