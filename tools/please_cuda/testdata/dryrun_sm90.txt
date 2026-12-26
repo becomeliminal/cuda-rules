@@ -1,0 +1,27 @@
+#$ _NVVM_BRANCH_=nvvm
+#$ _SPACE_= 
+#$ _CUDART_=cudart
+#$ CUDA_ROOT=/toolkit/bin
+#$ _HERE_=/toolkit/bin
+#$ _THERE_=/toolkit/bin
+#$ _TARGET_SIZE_=
+#$ _TARGET_DIR_=
+#$ _TARGET_SIZE_=64
+#$ TOP=/toolkit/bin/..
+#$ CICC_PATH=/toolkit/bin/../nvvm/bin
+#$ NVVMIR_LIBRARY_DIR=/toolkit/bin/../nvvm/libdevice
+#$ LD_LIBRARY_PATH=/toolkit/bin/../lib:
+#$ PATH=/toolkit/bin/../nvvm/bin:/toolkit/bin:/toolkit/bin:/usr/bin:/bin
+#$ INCLUDES="-I/toolkit/bin/..//include"  
+#$ SYSTEM_INCLUDES="-isystem" "/toolkit/bin/..//include/cccl"  
+#$ LIBRARIES=  "-L/toolkit/bin/..//lib64/stubs" "-L/toolkit/bin/..//lib64"
+#$ CUDAFE_FLAGS=
+#$ PTXAS_FLAGS=
+#$ g++ -std=c++17 -frandom-seed="0x12345678" -D__CUDA_ARCH_LIST__=900 -E -x c++ -D__CUDACC__ -D__NVCC__  -fPIC -O3 "-I/toolkit/bin/..//include"   "-isystem" "/toolkit/bin/..//include/cccl"    -D__CUDACC_VER_MAJOR__=13 -D__CUDACC_VER_MINOR__=2 -D__CUDACC_VER_BUILD__=78 -D__CUDA_API_VER_MAJOR__=13 -D__CUDA_API_VER_MINOR__=2 -D__NVCC_DIAG_PRAGMA_SUPPORT__=1 -D__CUDACC_DEVICE_ATOMIC_BUILTINS__=1 -include "cuda_runtime.h" -m64 "add.cu" -o "/tmp/tmpxft_000f4ec1_00000000-5_add.cpp4.ii" 
+#$ cudafe++ --c++17 --static-host-stub --device-hidden-visibility --frandom-seed "0x12345678" --gnu_version=130300 --display_error_number --orig_src_file_name "add.cu" --orig_src_path_name "/sandbox/add.cu" --allow_managed  --orig_src_path_name=add.cu --m64 --parse_templates --gen_c_file_name "/tmp/tmpxft_000f4ec1_00000000-6_add.cudafe1.cpp" --stub_file_name "tmpxft_000f4ec1_00000000-6_add.cudafe1.stub.c" --gen_module_id_file --module_id_file_name "/tmp/tmpxft_000f4ec1_00000000-4_add.module_id" "/tmp/tmpxft_000f4ec1_00000000-5_add.cpp4.ii" 
+#$ g++ -std=c++17 -frandom-seed="0x12345678" -D__CUDA_ARCH__=900 -D__CUDA_ARCH_LIST__=900 -E -x c++  -DCUDA_DOUBLE_MATH_FUNCTIONS -D__CUDACC__ -D__NVCC__  -fPIC -O3 "-I/toolkit/bin/..//include"   "-isystem" "/toolkit/bin/..//include/cccl"    -D__CUDACC_VER_MAJOR__=13 -D__CUDACC_VER_MINOR__=2 -D__CUDACC_VER_BUILD__=78 -D__CUDA_API_VER_MAJOR__=13 -D__CUDA_API_VER_MINOR__=2 -D__NVCC_DIAG_PRAGMA_SUPPORT__=1 -D__CUDACC_DEVICE_ATOMIC_BUILTINS__=1 -include "cuda_runtime.h" -m64 "add.cu" -o "/tmp/tmpxft_000f4ec1_00000000-7_add.cpp1.ii" 
+#$ "$CICC_PATH/cicc" --c++17 --static-host-stub --device-hidden-visibility --frandom-seed "0x12345678" --gnu_version=130300 --display_error_number --orig_src_file_name "add.cu" --orig_src_path_name "/sandbox/add.cu" --allow_managed  --orig_src_path_name=add.cu  -arch compute_90 -m64 --no-version-ident -ftz=0 -prec_div=1 -prec_sqrt=1 -fmad=1 --include_file_name "tmpxft_000f4ec1_00000000-3_add.fatbin.c"  -tused --module_id_file_name "/tmp/tmpxft_000f4ec1_00000000-4_add.module_id" --gen_c_file_name "/tmp/tmpxft_000f4ec1_00000000-6_add.cudafe1.c" --stub_file_name "/tmp/tmpxft_000f4ec1_00000000-6_add.cudafe1.stub.c" --gen_device_file_name "/tmp/tmpxft_000f4ec1_00000000-6_add.cudafe1.gpu"  "/tmp/tmpxft_000f4ec1_00000000-7_add.cpp1.ii" -o "/tmp/tmpxft_000f4ec1_00000000-6_add.ptx"
+#$ ptxas -arch=sm_90 -m64  "/tmp/tmpxft_000f4ec1_00000000-6_add.ptx"  -o "/tmp/tmpxft_000f4ec1_00000000-8_add.cubin" 
+#$ fatbinary -64 --cicc-cmdline="-ftz=0 -prec_div=1 -prec_sqrt=1 -fmad=1 " "--image3=kind=elf,sm=90,file=/tmp/tmpxft_000f4ec1_00000000-8_add.cubin" --embedded-fatbin="/tmp/tmpxft_000f4ec1_00000000-3_add.fatbin.c" 
+#$ rm /tmp/tmpxft_000f4ec1_00000000-3_add.fatbin
+#$ g++ -std=c++17 -frandom-seed="0x12345678" -D__CUDA_ARCH__=900 -D__CUDA_ARCH_LIST__=900 -c -x c++  -DCUDA_DOUBLE_MATH_FUNCTIONS -fPIC -O3 -Wno-psabi "-I/toolkit/bin/..//include"   "-isystem" "/toolkit/bin/..//include/cccl"   -m64 "/tmp/tmpxft_000f4ec1_00000000-6_add.cudafe1.cpp" -o "add.cu.o" 

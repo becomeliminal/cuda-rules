@@ -1,0 +1,6 @@
+; Builds C under AddressSanitizer and UndefinedBehaviorSanitizer, with
+;   ./pleasew --profile sanitize test -c dbg //tools/...
+; DefaultDbgCFlags is cc-rules' own default, at C11, with the sanitizers added.
+; cc-rules links with these flags too, so DefaultLdFlags needs none.
+[Plugin "cc"]
+DefaultDbgCFlags = --std=c11 -g3 -pipe -DDEBUG -Wall -Werror -fsanitize=address,undefined -fno-sanitize-recover=all

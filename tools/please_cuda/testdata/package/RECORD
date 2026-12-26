@@ -1,0 +1,7 @@
+vector_add-0.1.0.dist-info/METADATA,sha256=YnxXKAw9Jr1pauIeIhIicIxdOAfBaASeaCy3RUxbQaQ,102
+vector_add-0.1.0.dist-info/WHEEL,sha256=JFRsr8LWScBhoiQRUGQbnlB6m2BdE4E8pZTIywDnYaw,95
+vector_add-0.1.0.dist-info/top_level.txt,sha256=jzxr6cWZZ1s6Gox0KNkm1PSYbVx--7GV8474AB3gwuE,26
+vector_add/__init__.py,sha256=LEf6CATJapboNuDAbsxBCEO7Bhq2hkc-tMGCvrI0nIg,38
+vector_add/ops/add.py,sha256=zRTlWt-q38hAUi3W-e636OsP1i7oci6lpa6lW33_TOw,12
+vector_add_ext.cpython-313-x86_64-linux-gnu.so,sha256=IihWK9ndlOTrc9Rcs-YiWhB4QeOpEIkP2iqaptObyxk,31
+vector_add-0.1.0.dist-info/RECORD,,

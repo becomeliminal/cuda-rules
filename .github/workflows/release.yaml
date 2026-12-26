@@ -1,0 +1,52 @@
+# Publishes what changed on main, once its tests pass on Linux and macOS:
+# please_cuda when tools/please_cuda/VERSION has no release yet (tag
+# please-cuda-v<version>), then the plugin when VERSION has none (tag v<version>).
+# A version that already has a release is left as it is.
+name: Release
+
+on:
+  workflow_run:
+    workflows: [Test]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      # The binaries are the pinned ones or nothing is published: the test
+      # compares each build with tools/release.build_defs.
+      - name: Build please_cuda for every platform
+        run: |
+          ./pleasew test -p -v notice //package:release_hashes_test
+          ./pleasew build -p -v notice //package:please_cuda_release_files
+          mkdir -p dist/please_cuda
+          cp plz-out/bin/package/please_cuda-* dist/please_cuda/
+          shasum -a 256 dist/please_cuda/*
+
+      - name: Release please_cuda
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        uses: thought-machine/release-action@0dfdc6c2e233ff85c0e1ac9338e54081962d7ba6
+        with:
+          version-file: tools/please_cuda/VERSION
+          change-log-file: tools/please_cuda/ChangeLog
+          release-prefix: please-cuda
+          release-files: dist/please_cuda
+
+      - name: Release the plugin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        uses: thought-machine/release-action@0dfdc6c2e233ff85c0e1ac9338e54081962d7ba6

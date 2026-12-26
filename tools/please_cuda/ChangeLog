@@ -1,0 +1,5 @@
+Version 1.0.0
+-------------
+    * First release, for darwin and linux on amd64 and arm64, with the
+      subcommands scan, compile, ptx, cubin, host, dlink, link, package and
+      manifest.

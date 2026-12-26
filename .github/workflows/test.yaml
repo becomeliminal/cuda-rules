@@ -1,0 +1,77 @@
+# Runs every test but the gpu ones on Linux, and please_cuda's own on macOS: the
+# test packages run NVIDIA's compilers, which are Linux programs. On Linux,
+# //package:release_hashes_test checks that please_cuda built from this commit
+# is byte for byte the pinned release (package/BUILD says why it doesn't run on
+# macOS), and every test package runs with that build too.
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.runner }}
+    name: test (${{ matrix.runner }})
+    steps:
+      - uses: actions/checkout@v4
+
+      # Nothing is cached between runs. The toolkit, the compilers and torch are
+      # about 10 GB unpacked: saving them could fill the runner's disk, and two
+      # saves would pass the 10 GB of cache GitHub keeps for a repository.
+
+      # Please's sandbox runs build actions in unprivileged user namespaces,
+      # which Ubuntu 24.04's AppArmor refuses by default.
+      - name: Allow unprivileged user namespaces
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Test
+        if: runner.os == 'Linux'
+        run: ./pleasew test -p -v notice --exclude gpu --log_file plz-out/log/test.log //...
+
+      # please_cuda's tests under AddressSanitizer and
+      # UndefinedBehaviorSanitizer (.plzconfig.sanitize).
+      - name: Test please_cuda with sanitizers
+        if: runner.os == 'Linux'
+        run: ./pleasew --profile sanitize test -c dbg -p -v notice --log_file plz-out/log/sanitize.log //tools/...
+
+      # The tests above run please_cuda as gcc builds it from source; these, the
+      # binary that is released.
+      - name: Test the release binary
+        if: runner.os == 'Linux'
+        run: ./pleasew test -p -v notice --exclude gpu --log_file plz-out/log/release.log -o plugin.cuda.pleasecudatool://package:please_cuda_linux_amd64 //test/...
+
+      - name: Test please_cuda
+        if: runner.os == 'macOS'
+        run: ./pleasew test -p -v notice --log_file plz-out/log/test.log //tools/...
+
+      # The release binaries this commit builds, to compare with the pins
+      # when //package:release_hashes_test fails.
+      - name: Archive please_cuda builds
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: please_cuda-${{ matrix.runner }}
+          path: plz-out/bin/package/please_cuda-*
+          if-no-files-found: ignore
+
+      - name: Archive logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ matrix.runner }}
+          path: plz-out/log
