@@ -141,6 +141,7 @@ for pair, device_compiler, host_compiler in _PAIRS:
     )
 
     # The other way: a C++ program and a C++ shared object of the cuda_library.
+    # The tests read their symbols, which cc-rules strips by default.
     cc_binary(
         name = f"{pair}cc_program",
         srcs = ["main.cpp"],
@@ -149,6 +150,7 @@ for pair, device_compiler, host_compiler in _PAIRS:
             f":{pair}kernels",
             "//toolkit:cudart_static",
         ],
+        strip = False,
     )
 
     cc_shared_object(
@@ -157,6 +159,7 @@ for pair, device_compiler, host_compiler in _PAIRS:
             f":{pair}kernels",
             "//toolkit:cudart_static",
         ],
+        strip = False,
     )
 
     # A C++ program links nvcc's relocatable device code by the device link.
@@ -173,6 +176,7 @@ for pair, device_compiler, host_compiler in _PAIRS:
                 f":{pair}rdc_kernels",
                 "//toolkit:cudart_static",
             ],
+            strip = False,
         )
 
     if CONFIG.HOSTOS == "linux" and CONFIG.HOSTARCH == "amd64":

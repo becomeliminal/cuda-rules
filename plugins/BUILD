@@ -1,7 +1,7 @@
 plugin_repo(
     name = "cc",
     plugin = "cc-rules",
-    revision = "v0.4.0",
+    revision = "v0.7.3",
 )
 
 plugin_repo(

@@ -171,9 +171,9 @@ def cuda_library(
     the toolkit, so a change that leaves the PTX as it was, such as one to host
     code only, leaves it a cache hit. With rdc, nvcc is run once.
 
-    Include directories and defines carry to dependents on cc-rules' cc:inc:
-    and cc:def: labels, so a cc_library can depend on a cuda_library, and the
-    reverse.
+    Include directories carry to dependents on cc-rules' cc:inc: labels, so a
+    cc_library can depend on a cuda_library, and the reverse. Defines carry on
+    cc:def: labels, which cc-rules itself no longer writes or reads.
 
     Args:
       name: Name of the rule.
@@ -188,7 +188,8 @@ def cuda_library(
             labels the sources compile against.
       includes: Include directories, relative to this package, for these
                 sources and every dependent.
-      defines: Preprocessor defines, for these sources and every dependent.
+      defines: Preprocessor defines, for these sources and every dependent
+               of this plugin's rules.
       cuda_flags: Flags for the .cu compiles, after the plugin's
                   DefaultCudaFlags.
       cxx_flags: Flags for the .cpp compiles, after the plugin's

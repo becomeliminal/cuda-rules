@@ -297,7 +297,7 @@ Its outputs are the objects, one for each source. `cuda_binary` and
 | `hdrs` | Headers of the target. Dependents see them, and each is copied into every mirror whether or not the scan finds it included: list here a header a source reaches by a computed `#include`. Files of the package: a header of another package comes from a target of `deps`. |
 | `deps` | `cuda_library`, `cc_library` and other targets whose headers the sources compile against, and whose code whatever links this links too. Their `cc:inc:` and `cc:def:` labels become `-isystem` and `-D` flags. |
 | `includes` | Include directories, relative to the package, for these sources and every dependent. |
-| `defines` | Preprocessor defines, for these sources and every dependent. |
+| `defines` | Preprocessor defines, for these sources and every dependent of this plugin's rules; a [`cc_library`](#c-libraries-and-programs) does not take them. |
 | `cuda_flags`, `cxx_flags` | Flags for the `.cu` and the `.cpp` compiles. |
 | `archs` | The GPU generations for this target, instead of `Archs`. |
 | `device_compiler`, `host_compiler` | The [compilers](#compilers) for this target, instead of `DeviceCompiler` and `HostCompiler`. |
@@ -600,7 +600,7 @@ alone. They need cc-rules, as the plugin `cc`:
 plugin_repo(
     name = "cc",
     plugin = "cc-rules",
-    revision = "v0.4.0",
+    revision = "v0.7.3",
 )
 ```
 
@@ -609,6 +609,10 @@ plugin_repo(
 [Plugin "cc"]
 Target = //plugins:cc
 ```
+
+Include directories carry across in both directions. Defines do not: since its
+v0.7.1, cc-rules gives a target's `defines` to that target alone. A define that
+both sides need is set on both.
 
 `test/cc_interop` builds a larger form of both examples below with every pair of
 [compilers](#compilers), and runs the programs: their host code needs no GPU.
@@ -770,7 +774,7 @@ links the shared one; without it the link of a program fails with
 ### Two C++ compilers
 
 A `cc_library` is compiled, and a `cc_binary` linked, by the cc plugin's
-compiler: `CppTool`, by default the machine's `g++`. A `cuda_library` is
+compiler: `CppTool`, by default the machine's `c++`. A `cuda_library` is
 compiled, and a `cuda_binary` linked, by `HostCompiler`. Both use one C++ ABI
 when both use libstdc++, but the side that links must have a C++ and a C
 library at least as new as the other side was compiled with. When it does not,
