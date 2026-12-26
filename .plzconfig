@@ -1,0 +1,85 @@
+[Please]
+Version = >=17.34.0
+
+[build]
+hashcheckers = sha256
+
+; The plugins this repository builds and tests with: cc-rules builds please_cuda
+; from source and the tests' C++ libraries, zig-rules' zig builds please_cuda's
+; releases, and python-rules a test's .pex. The cuda rules load none of them.
+; Don't preload one here ([Parse] PreloadSubincludes): this file is read in every
+; build that uses the plugin, which may not have it.
+[Plugin "cc"]
+Target = //plugins:cc
+
+[Plugin "python"]
+Target = //plugins:python
+
+[Plugin "zig"]
+Target = //plugins:zig
+
+; The plugin under test, configured as a user would. PleaseCudaTool builds the
+; tool from this checkout, so every test runs the code it ships with; a user's
+; defaults to the released binary (//tools:please_cuda).
+[Plugin "cuda"]
+CudaVersion = 13.2.1
+Archs = sm_90
+PleaseCudaTool = //tools/please_cuda
+
+[PluginDefinition]
+name = cuda
+
+[PluginConfig "cuda_version"]
+ConfigKey = CudaVersion
+Help = The CUDA version the plugin's toolkit is, such as 13.2.1: which pinned manifest, toolkit/redist/<version>.build_defs, it downloads. Required.
+Inherit = true
+
+[PluginConfig "toolkit"]
+ConfigKey = Toolkit
+DefaultValue = //toolkit:toolkit
+Help = The cuda_toolkit target every rule compiles with. Defaults to the plugin's own, of CudaVersion.
+Inherit = true
+
+[PluginConfig "device_compiler"]
+ConfigKey = DeviceCompiler
+DefaultValue = nvcc
+Help = nvcc or clang: what compiles .cu files. clang is HostCompiler, which must then be a clang.
+Inherit = true
+
+[PluginConfig "host_compiler"]
+ConfigKey = HostCompiler
+DefaultValue = //compilers:gcc|g++
+Help = A target whose output is the host C++ compiler (gcc or clang): it compiles .cpp files, is nvcc's --compiler-bindir, and links. Defaults to the plugin's pinned gcc.
+Inherit = true
+
+[PluginConfig "archs"]
+ConfigKey = Archs
+Repeatable = true
+Optional = true
+Help = The GPU generations to compile for, each sm_NN (machine code) or compute_NN (PTX). No default: a cuda_library that compiles a .cu source with none set, and no archs argument, fails when it is parsed.
+Inherit = true
+
+[PluginConfig "default_cuda_flags"]
+ConfigKey = DefaultCudaFlags
+DefaultValue = -O3 -std=c++17
+Help = Flags every .cu compile gets, before the target's own cuda_flags.
+Inherit = true
+
+[PluginConfig "default_cxx_flags"]
+ConfigKey = DefaultCxxFlags
+DefaultValue = -O3 -std=c++17
+Help = Flags every .cpp compile gets, before the target's own cxx_flags.
+Inherit = true
+
+[PluginConfig "compile_slots"]
+ConfigKey = CompileSlots
+Type = int
+DefaultValue = 4
+Help = The value of the platform property slots that each compile, device link and program link asks a remote execution server for. The default of cuda_library's compile_slots. Of nvcc's steps, ptx asks for it; a cubin and a host ask for 1. It changes nothing for a local build.
+Inherit = true
+
+[PluginConfig "please_cuda_tool"]
+ConfigKey = PleaseCudaTool
+DefaultValue = //tools:please_cuda
+Help = The please_cuda executable every rule's action runs. Defaults to the released binary for the host, pinned by sha256 (tools/release.build_defs); //tools:please_cuda_<os>_<arch> is another platform's, for actions that run elsewhere, and //tools/please_cuda is built from source.
+Inherit = true

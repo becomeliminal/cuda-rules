@@ -1,0 +1,10 @@
+Version 1.0.0
+-------------
+    * First release: cuda_toolkit, cuda_library, cuda_device_link,
+      torch_headers, torch_extension, python_extension_package, cuda_binary
+      and cuda_test.
+    * cuda_binary, cuda_test and torch_extension link the cc_library targets
+      among their deps, and those libraries' own.
+    * //toolkit:cudart_static, the CUDA runtime for a cc_binary, cc_test or
+      cc_shared_object that links a cuda_library.
+    * PleaseCudaTool defaults to the released please_cuda 1.0.0.

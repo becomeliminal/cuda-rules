@@ -1,0 +1,980 @@
+"""Please rules for CUDA.
+
+`cuda_toolkit` downloads NVIDIA's redistributable archives for one CUDA
+version, each pinned by sha256, and merges them into one toolkit directory.
+`cuda_library` compiles `.cu` and `.cpp` sources. Each has a scan, which runs
+the preprocessor and copies exactly the headers the source includes into a
+directory of its own, and a compile, whose inputs are the source and that
+directory. nvcc's compile of a `.cu` source is three kinds of action, not one:
+ptx, a cubin for each GPU generation, and host. `cuda_device_link` links the
+device code of libraries whose kernels call device functions in other files
+(`rdc = True`). `cuda_binary` links a CUDA program, and `cuda_test` runs one as
+a test, on a machine with a GPU.
+`torch_headers`, `torch_extension` and `python_extension_package` build a torch
+extension as torch's `cpp_extension` does, an action per source, and package it
+as an installed tree and a wheel.
+
+`DeviceCompiler` and `HostCompiler` choose the compilers, for every target or,
+as the arguments device_compiler and host_compiler, for one.
+
+These rules only lay out the graph: which actions exist, what each reads and
+what each writes. Every decision inside an action (the compiler command, the
+GPU generations, the depfile, the environment) is the plugin's tool,
+`please_cuda`.
+"""
+
+def _quote(s:str):
+    """s as one single-quoted shell word."""
+    return "'" + s.replace("'", "'\"'\"'") + "'"
+
+# The characters _safe keeps as they are.
+_SAFE_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.+-"
+
+# Printable ASCII, from code 32 (space) to 126.
+_PRINTABLE = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+
+_HEX = "0123456789abcdef"
+
+def _safe(s:str):
+    """s as part of a target name, different for every s: A-Z, a-z, 0-9 and
+    _ . + - are kept, and every other printable ASCII character is written
+    %XX, its code in hex, so a-b.cu, a_b.cu and a/b.cu each name their own
+    actions. Any other character fails."""
+    safe = ""
+    for i in range(len(s)):
+        c = s[i]
+        if c in _SAFE_CHARACTERS:
+            safe += c
+            continue
+        at = _PRINTABLE.find(c)
+        if at < 0:
+            fail(f"{s} holds a character outside printable ASCII, which no target name here can carry")
+        code = at + 32
+        safe += "%" + _HEX[code / 16] + _HEX[code % 16]
+    return safe
+
+def _source_name(src:str):
+    """The name of an entry of srcs, by which its outputs are named: the path of
+    a file of this package; a.cu for a target's named output, //pkg:sources|a.cu,
+    and for a target, :a.cu."""
+    if src.startswith("/") or src.startswith(":"):
+        output = src.rpartition("|")[2]
+        return output.rpartition(":")[2]
+    return src
+
+def _compilers(rule:str, device_compiler:str, host_compiler:str):
+    """The tools of an action that runs a compiler, and the flags of
+    please_cuda that name them.
+
+    --host-root is the directory the host compiler is in, whose headers and
+    objects are not the target's: the output of its target, or, for a target
+    that is the program alone, the program's directory."""
+    if device_compiler not in ["nvcc", "clang"]:
+        fail(f"{rule}: DeviceCompiler is nvcc or clang, not {device_compiler}")
+    tools = {
+        "host": [host_compiler],
+        "please_cuda": [CONFIG.CUDA.PLEASE_CUDA_TOOL],
+        "toolkit": [CONFIG.CUDA.TOOLKIT],
+    }
+    root = '"$(dirname "$TOOLS_HOST")"'
+    if "|" in host_compiler:
+        tools["host_root"] = [host_compiler.partition("|")[0]]
+        root = '"$TOOLS_HOST_ROOT"'
+    flags = " ".join([
+        '--toolkit "$TOOLS_TOOLKIT"',
+        "--device-compiler " + device_compiler,
+        '--host-compiler "$TOOLS_HOST"',
+        "--host-root " + root,
+    ])
+    return tools, flags
+
+def cuda_toolkit(name:str, version:str, components:list, redist:dict, visibility:list=["PUBLIC"]):
+    """A CUDA toolkit: NVIDIA's redistributable archives, merged into one directory.
+
+    Each component is downloaded by its own action, pinned by the sha256 the
+    manifest gives it, then every archive is unpacked into the directory
+    `name`, top directory stripped, with `lib64` a link to `lib`. Static
+    libraries are left out, except the CUDA runtime's (`cuda_cudart`), which a
+    binary links statically, as nvcc does by default.
+
+    The downloads run curl in a build action rather than remote_file. With
+    remote execution a remote_file is fetched by the server, and some servers
+    read it whole into memory: libcublas alone is over 800 MB.
+
+    Args:
+      name: Name of the rule, and of the directory it outputs.
+      version: The CUDA version, such as 13.2.1. The manifest must be for it.
+      components: The components to merge, by their names in NVIDIA's
+                  manifest (cuda_nvcc, cuda_cudart, libcublas, ...), unpacked
+                  in this order.
+      redist: The pinned manifest, CUDA_REDIST from a
+              toolkit/redist/<version>.build_defs.
+      visibility: Visibility of the toolkit.
+    """
+    if redist["version"] != version:
+        manifest_version = redist["version"]
+        fail(f"cuda_toolkit {name}: the manifest given is for CUDA {manifest_version}, not {version}")
+    downloads = []
+    unpack = ['mkdir "$OUT"']
+    for component in components:
+        if component not in redist["components"]:
+            fail(f"cuda_toolkit {name}: CUDA {version} has no component {component} in its manifest")
+        url = redist["components"][component]["url"]
+        download = genrule(
+            name = f"_{name}#{component}",
+            outs = [f"{component}.tar.xz"],
+            cmd = f'curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$OUT" "{url}"',
+            hashes = [redist["components"][component]["sha256"]],
+        )
+        downloads += [download]
+        exclude = "" if component == "cuda_cudart" else " --exclude='*_static.a'"
+        unpack += [f'tar -xJf "$(location {download})" -C "$OUT" --strip-components=1{exclude}']
+    return genrule(
+        name = name,
+        srcs = downloads,
+        outs = [name],
+        cmd = unpack + ['ln -s lib "$OUT/lib64"'],
+        visibility = visibility,
+    )
+
+def cuda_library(
+        name:str,
+        srcs:list,
+        hdrs:list=[],
+        deps:list=[],
+        includes:list=[],
+        defines:list=[],
+        cuda_flags:list=[],
+        cxx_flags:list=[],
+        archs:list=None,
+        device_compiler:str=None,
+        host_compiler:str=None,
+        rdc:bool=False,
+        dlto:bool=False,
+        compile_slots:int=None,
+        visibility:list=None,
+        test_only:bool=False):
+    """Compiles .cu and .cpp sources into one object each.
+
+    Each source has a scan and a compile. The scan runs the preprocessor with the
+    source's flags, its inputs every header the target can see, and writes a
+    directory holding copies of exactly the headers the source includes. The
+    compile's inputs are the source and that directory, so a header the source
+    does not include never reaches the compile, and a change to one leaves the
+    compile a cache hit.
+
+    The compile of a .cu source without rdc is nvcc's steps, in actions that
+    give the object a single nvcc gives: ptx compiles the source to PTX for
+    each arch and to host code, a cubin per sm_NN arch compiles that PTX to
+    machine code, and host embeds the machine code in the host code and
+    compiles the object. A cubin's inputs are the PTX, its ptxas command and
+    the toolkit, so a change that leaves the PTX as it was, such as one to host
+    code only, leaves it a cache hit. With rdc, nvcc is run once.
+
+    Include directories and defines carry to dependents on cc-rules' cc:inc:
+    and cc:def: labels, so a cc_library can depend on a cuda_library, and the
+    reverse.
+
+    Args:
+      name: Name of the rule.
+      srcs: The sources, each a .cu (compiled by the device compiler) or .cpp
+            (compiled by the host compiler) file in this package, a named output
+            of a target, such as //pkg:sources|kernel.cu, or a target whose own
+            name ends so.
+      hdrs: Headers of this target. Dependents see them, and each is copied
+            for every compile here whether or not the scan finds it included:
+            a header a source includes by a computed #include is listed here.
+      deps: cuda_library, cc_library and other targets whose headers and
+            labels the sources compile against.
+      includes: Include directories, relative to this package, for these
+                sources and every dependent.
+      defines: Preprocessor defines, for these sources and every dependent.
+      cuda_flags: Flags for the .cu compiles, after the plugin's
+                  DefaultCudaFlags.
+      cxx_flags: Flags for the .cpp compiles, after the plugin's
+                 DefaultCxxFlags.
+      archs: The GPU generations, sm_NN or compute_NN (nvcc only). Defaults to
+             the plugin's Archs.
+      device_compiler: What compiles the .cu sources, nvcc or clang. Defaults
+                       to the plugin's DeviceCompiler.
+      host_compiler: The target of the host C++ compiler, a gcc or a clang,
+                     and a clang when device_compiler is clang. Defaults to
+                     the plugin's HostCompiler.
+      rdc: True to compile relocatable device code: a kernel may call a
+           __device__ function another .cu file defines. The objects link only
+           beside a cuda_device_link of them.
+      dlto: True to leave the device code as intermediate code, which the
+            cuda_device_link compiles and optimises as one program. Needs rdc
+            and sm_NN archs.
+      compile_slots: The value of the remote execution property slots that
+                     each compile asks for, for a library whose compiles need
+                     more memory than most. Defaults to the plugin's
+                     CompileSlots. Of nvcc's steps, ptx asks for it; a cubin
+                     and a host ask for 1. It changes nothing locally.
+      visibility: Visibility of the library.
+      test_only: True if only tests may depend on it.
+    """
+    archs = archs or CONFIG.CUDA.ARCHS
+    device_compiler = device_compiler or CONFIG.CUDA.DEVICE_COMPILER
+    host_compiler = host_compiler or CONFIG.CUDA.HOST_COMPILER
+    for src in srcs:
+        if not _source_name(src).endswith(".cu") and not _source_name(src).endswith(".cpp"):
+            fail(f"cuda_library {name}: {src} is not a .cu or .cpp source")
+    if not archs and [src for src in srcs if _source_name(src).endswith(".cu")]:
+        fail(f'cuda_library {name}: no GPU generations; set Archs in [Plugin "cuda"] or archs')
+    if dlto and not rdc:
+        fail(f"cuda_library {name}: dlto needs rdc")
+    if compile_slots is None:
+        compile_slots = CONFIG.CUDA.COMPILE_SLOTS
+    if compile_slots < 1:
+        fail(f"cuda_library {name}: compile_slots is {compile_slots}, and a compile takes at least 1")
+
+    tools, compilers = _compilers(f"cuda_library {name}", device_compiler, host_compiler)
+    hdrs_rule = filegroup(
+        name = name,
+        tag = "hdrs",
+        srcs = hdrs,
+        test_only = test_only,
+        visibility = visibility,
+    )
+
+    flags = ["--arch " + _quote(arch) for arch in archs]
+    flags += ["--include " + _quote(join_path(package_name(), include)) for include in includes]
+    flags += ["--define " + _quote(define) for define in defines]
+    flags += ["--cuda-flag " + _quote(flag) for flag in cuda_flags]
+    flags += ["--cxx-flag " + _quote(flag) for flag in cxx_flags]
+    flags += [
+        "--default-cuda-flags " + _quote(CONFIG.CUDA.DEFAULT_CUDA_FLAGS),
+        "--default-cxx-flags " + _quote(CONFIG.CUDA.DEFAULT_CXX_FLAGS),
+    ]
+    device_link_labels = []
+    if rdc:
+        # What the device link, and the link of an extension, need to know.
+        flags += ["--rdc"]
+        device_link_labels = [
+            "cuda:rdc_dlto" if dlto else "cuda:rdc",
+            f"cuda:device_compiler:{device_compiler}",
+        ] + [f"cuda:arch:{arch}" for arch in archs]
+    if dlto:
+        flags += ["--dlto"]
+
+    # Every header of hdrs is given to the scan as a --hdr.
+    scan_cmd = " ".join([
+        'set --; for h in ${SRCS_HDRS:-}; do set -- "$@" --hdr "$h"; done;',
+        '"$TOOLS_PLEASE_CUDA" scan ' + compilers + ' --src "$SRCS_SRC" --out "$OUT"',
+    ] + flags + ['"$@"'])
+
+    compiles = []
+    for src in srcs:
+        file = _source_name(src)
+        safe = _safe(file)
+        scan = build_rule(
+            name = name,
+            tag = f"scan_{safe}",
+            srcs = {
+                "src": [src],
+                "hdrs": [hdrs_rule],
+            },
+            outs = [f"{name}.scan/{file}.mirror"],
+            building_description = "Scanning...",
+            cmd = scan_cmd,
+            needs_transitive_deps = True,
+            pre_build = _scan_labels(scan_cmd),
+            test_only = test_only,
+            tools = tools,
+            deps = deps,
+        )
+
+        if file.endswith(".cu") and device_compiler == "nvcc" and not rdc:
+            stem = f"{name}.objs/" + file.removesuffix(".cu")
+            ptx_outs = {
+                "host_code": [f"{stem}.cudafe1.cpp"],
+                "stub": [f"{stem}.cudafe1.stub.c"],
+            }
+            ptx_cmd = '"$TOOLS_PLEASE_CUDA" ptx ' + compilers + ' --mirror "$SRCS_MIRROR" --src "$SRCS_SRC"'
+            ptx_cmd += ' --host-code "$OUTS_HOST_CODE" --stub "$OUTS_STUB"'
+            for arch in archs:
+                virtual_arch = "compute_" + arch.removeprefix("sm_") if arch.startswith("sm_") else arch
+                if virtual_arch not in ptx_outs:
+                    ptx_outs[virtual_arch] = [f"{stem}.{virtual_arch}.ptx"]
+                    ptx_cmd += f' --ptx {virtual_arch}="$OUTS_' + virtual_arch.upper() + '"'
+                if arch != virtual_arch:
+                    ptx_outs[arch] = [f"{stem}.{arch}.ptxas"]
+                    ptx_cmd += f' --ptxas {arch}="$OUTS_' + arch.upper() + '"'
+            ptx = build_rule(
+                name = name,
+                tag = f"ptx_{safe}",
+                srcs = {
+                    "src": [src],
+                    "mirror": [scan],
+                },
+                outs = ptx_outs,
+                building_description = "Compiling to PTX...",
+                cmd = ptx_cmd,
+                labels = [f"remote-platform-property:slots={compile_slots}"],
+                test_only = test_only,
+                tools = tools,
+            )
+
+            # A cubin and a host take 1 slot, whatever ptx takes: ptxas and
+            # the host compile run on one core each, and need a fraction of
+            # the memory that cicc, in ptx, needs for a large kernel.
+            host_srcs = {
+                "src": [src],
+                "mirror": [scan],
+                "host_code": [f"{ptx}|host_code"],
+                "stub": [f"{ptx}|stub"],
+            }
+            host_cmd = '"$TOOLS_PLEASE_CUDA" host ' + compilers + ' --mirror "$SRCS_MIRROR" --src "$SRCS_SRC"'
+            host_cmd += ' --host-code "$SRCS_HOST_CODE" --stub "$SRCS_STUB" --out "$OUT"'
+            for arch in archs:
+                if arch.startswith("sm_"):
+                    virtual_arch = "compute_" + arch.removeprefix("sm_")
+                    cubin = build_rule(
+                        name = name,
+                        tag = f"cubin_{arch}_{safe}",
+                        srcs = {
+                            "ptx": [f"{ptx}|{virtual_arch}"],
+                            "ptxas": [f"{ptx}|{arch}"],
+                        },
+                        outs = [f"{stem}.{arch}.cubin"],
+                        building_description = "Assembling...",
+                        cmd = '"$TOOLS_PLEASE_CUDA" cubin --toolkit "$TOOLS_TOOLKIT" --ptxas "$SRCS_PTXAS" --ptx "$SRCS_PTX" --out "$OUT"',
+                        labels = ["remote-platform-property:slots=1"],
+                        test_only = test_only,
+                        # Not the host compiler: ptxas needs none.
+                        tools = {
+                            "please_cuda": [CONFIG.CUDA.PLEASE_CUDA_TOOL],
+                            "toolkit": [CONFIG.CUDA.TOOLKIT],
+                        },
+                    )
+                    host_srcs[arch] = [cubin]
+                    host_cmd += f' --cubin {arch}="$SRCS_' + arch.upper() + '"'
+                else:
+                    host_srcs[arch] = [f"{ptx}|{arch}"]
+                    host_cmd += f' --ptx {arch}="$SRCS_' + arch.upper() + '"'
+            compiles += [build_rule(
+                name = name,
+                tag = f"host_{safe}",
+                srcs = host_srcs,
+                outs = [f"{name}.objs/{file}.o"],
+                building_description = "Compiling...",
+                cmd = host_cmd,
+                labels = ["remote-platform-property:slots=1"],
+                test_only = test_only,
+                tools = tools,
+            )]
+            continue
+
+        outs = {"obj": [f"{name}.objs/{file}.o"]}
+        compile_cmd = '"$TOOLS_PLEASE_CUDA" compile ' + compilers + ' --mirror "$SRCS_MIRROR" --src "$SRCS_SRC" --out "$OUTS_OBJ"'
+        if file.endswith(".cu"):
+            outs["time"] = [f"{name}.objs/{file}.time.csv"]
+            compile_cmd += ' --time "$OUTS_TIME"'
+        compiles += [build_rule(
+            name = name,
+            tag = f"compile_{safe}",
+            srcs = {
+                "src": [src],
+                "mirror": [scan],
+            },
+            outs = outs,
+            building_description = "Compiling...",
+            cmd = compile_cmd,
+            labels = [f"remote-platform-property:slots={compile_slots}"],
+            test_only = test_only,
+            tools = tools,
+        )]
+
+    return filegroup(
+        name = name,
+        srcs = compiles,
+        exported_deps = deps + [hdrs_rule],
+        labels = ["cc:inc:" + join_path(package_name(), include) for include in includes] +
+                 [f"cc:def:{define}" for define in defines] +
+                 device_link_labels,
+        test_only = test_only,
+        visibility = visibility,
+    )
+
+def cuda_device_link(
+        name:str,
+        deps:list,
+        archs:list=None,
+        device_compiler:str=None,
+        host_compiler:str=None,
+        libs:list=[],
+        visibility:list=None,
+        test_only:bool=False):
+    """Links the device code of cuda_library targets built with rdc into one object.
+
+    The object holds the linked device image and the code that registers it
+    with the CUDA runtime, not the host code of its deps. Whatever links those
+    libraries (a cc_binary, a cc_shared_object) lists this target beside them:
+    without it, their objects leave __cudaRegisterLinkedBinary_... undefined.
+
+    clang links the device code while it links the host code. With it this
+    target checks that the device code links, and its object holds nothing;
+    cuda_binary and torch_extension give their own links the flags for the
+    device code, and any other link of clang's relocatable objects needs them
+    too (see the README).
+
+    Args:
+      name: Name of the rule. Its output is <name>.o.
+      deps: The cuda_library targets to link, all with dlto or all without.
+      archs: The GPU generations, sm_NN, that the deps were compiled for.
+             Defaults to the plugin's Archs.
+      device_compiler: What the deps were compiled with, nvcc or clang.
+                       Defaults to the plugin's DeviceCompiler.
+      host_compiler: The target of the host C++ compiler. Defaults to the
+                     plugin's HostCompiler.
+      libs: Device libraries the kernels call, such as
+            libnvshmem_device.a, each one file, in the order to link them. A
+            cuda_binary or torch_extension that links this target links them
+            too.
+      visibility: Visibility of the object.
+      test_only: True if only tests may depend on it.
+    """
+
+    device_compiler = device_compiler or CONFIG.CUDA.DEVICE_COMPILER
+    host_compiler = host_compiler or CONFIG.CUDA.HOST_COMPILER
+    tools, compilers = _compilers(f"cuda_device_link {name}", device_compiler, host_compiler)
+
+    # The objects are those of the deps, which please_cuda finds in the
+    # sandbox.
+    cmd = '"$TOOLS_PLEASE_CUDA" dlink ' + compilers + ' --out "$OUT"'
+    for arch in archs or CONFIG.CUDA.ARCHS:
+        cmd += " --arch " + _quote(arch)
+
+    # The device link and the link of a program or an extension both find the
+    # libraries in this directory, where their names keep their order.
+    if libs:
+        libraries = tag(name, "libs")
+        directory = join_path(package_name(), libraries)
+        copies = ['mkdir -p "$OUT"']
+        lib_srcs = {}
+        for i, lib in enumerate(libs):
+            number = str(1000 + i).removeprefix("1")
+            lib_srcs["lib" + number] = [lib]
+            path = "$SRCS_LIB" + number
+            copies += [
+                f'if [ ! -f "{path}" ]; then echo "cuda_device_link {name}: each of libs is one file, not {path}" >&2; exit 1; fi',
+                f'cp "{path}" "$OUT/{number}-$(basename "{path}")"',
+            ]
+        deps = deps + [genrule(
+            name = libraries,
+            srcs = lib_srcs,
+            outs = [libraries],
+            cmd = " && ".join(copies),
+            labels = ["cuda:device_libs:" + directory],
+            test_only = test_only,
+        )]
+        cmd += " --device-libs " + _quote(directory)
+    return build_rule(
+        name = name,
+        outs = [name + ".o"],
+        building_description = "Device linking...",
+        cmd = cmd,
+        labels = ["remote-platform-property:slots=" + str(CONFIG.CUDA.COMPILE_SLOTS)],
+        needs_transitive_deps = True,
+        pre_build = _device_link_mode(cmd, device_compiler),
+        test_only = test_only,
+        tools = tools,
+        visibility = visibility,
+        deps = deps,
+    )
+
+def cuda_binary(
+        name:str,
+        srcs:list,
+        main:str,
+        hdrs:list=[],
+        deps:list=[],
+        includes:list=[],
+        defines:list=[],
+        cuda_flags:list=[],
+        cxx_flags:list=[],
+        archs:list=None,
+        device_compiler:str=None,
+        host_compiler:str=None,
+        rdc:bool=False,
+        dlto:bool=False,
+        compile_slots:int=None,
+        labels:list=[],
+        visibility:list=None,
+        test_only:bool=False):
+    """A CUDA program: .cu and .cpp sources, compiled as cuda_library compiles
+    them and linked into one executable.
+
+    The CUDA runtime is linked in, as nvcc links it by default, so the program
+    runs on any Linux amd64 machine with an NVIDIA GPU and its driver, with no
+    CUDA toolkit there, unless its linker flags name another CUDA library.
+
+    Args:
+      name: Name of the rule, and of the program.
+      srcs: The sources, each .cu or .cpp, other than main.
+      main: The .cu or .cpp source that holds int main().
+      hdrs: Headers of the sources; see cuda_library.
+      deps: The cuda_library targets to link in, with the cuda_device_link of
+            those built with rdc, and the cc_library and other targets whose
+            code, headers, defines and linker flags the sources need.
+      includes: Include directories, relative to this package.
+      defines: Preprocessor defines.
+      cuda_flags: Flags for the .cu compiles.
+      cxx_flags: Flags for the .cpp compiles.
+      archs: The GPU generations. Defaults to the plugin's Archs.
+      device_compiler: What compiles the .cu sources, nvcc or clang, and what
+                       compiled the deps built with rdc. Defaults to the
+                       plugin's DeviceCompiler.
+      host_compiler: The target of the host C++ compiler, which compiles the
+                     .cpp sources and links. Defaults to the plugin's
+                     HostCompiler.
+      rdc: True to compile relocatable device code, and to device-link it into
+           the program: a kernel may call a __device__ function another .cu
+           file defines, here or in a dep built with rdc.
+      dlto: True for device LTO. Needs rdc and sm_NN archs.
+      compile_slots: As cuda_library's. The links always ask for the
+                     plugin's CompileSlots.
+      labels: Labels of the program.
+      visibility: Visibility of the program.
+      test_only: True if only tests may depend on it.
+    """
+    device_compiler = device_compiler or CONFIG.CUDA.DEVICE_COMPILER
+    host_compiler = host_compiler or CONFIG.CUDA.HOST_COMPILER
+    library = cuda_library(
+        name = tag(name, "lib"),
+        srcs = srcs + [main],
+        hdrs = hdrs,
+        archs = archs,
+        compile_slots = compile_slots,
+        cuda_flags = cuda_flags,
+        cxx_flags = cxx_flags,
+        defines = defines,
+        device_compiler = device_compiler,
+        dlto = dlto,
+        host_compiler = host_compiler,
+        includes = includes,
+        rdc = rdc,
+        test_only = test_only,
+        deps = deps,
+    )
+    objects = [library]
+    if rdc:
+        objects += [cuda_device_link(
+            name = tag(name, "dlink"),
+            archs = archs,
+            device_compiler = device_compiler,
+            host_compiler = host_compiler,
+            test_only = test_only,
+            deps = [library],
+        )]
+    tools, compilers = _compilers(f"cuda_binary {name}", device_compiler, host_compiler)
+    cmd = '"$TOOLS_PLEASE_CUDA" link ' + compilers + ' --executable "$OUT"'
+    return build_rule(
+        name = name,
+        outs = [name],
+        binary = True,
+        building_description = "Linking...",
+        cmd = cmd,
+        labels = ["remote-platform-property:slots=" + str(CONFIG.CUDA.COMPILE_SLOTS)] + labels,
+        needs_transitive_deps = True,
+        pre_build = _link_labels(cmd, device_compiler, module = False),
+        # A cc_library then gives its archive, and those of its own deps.
+        requires = ["cc"],
+        test_only = test_only,
+        tools = tools,
+        visibility = visibility,
+        deps = objects,
+    )
+
+def cuda_test(
+        name:str,
+        srcs:list,
+        main:str,
+        hdrs:list=[],
+        deps:list=[],
+        includes:list=[],
+        defines:list=[],
+        cuda_flags:list=[],
+        cxx_flags:list=[],
+        archs:list=None,
+        device_compiler:str=None,
+        host_compiler:str=None,
+        rdc:bool=False,
+        dlto:bool=False,
+        compile_slots:int=None,
+        labels:list=[],
+        timeout:int=600,
+        visibility:list=None):
+    """A cuda_binary run as a test, which passes when it exits 0.
+
+    The program is built like any other target, remotely too. The test itself
+    is local: it runs on the machine that runs plz test, which needs a GPU of
+    a generation in archs and its driver, outside Please's test sandbox. Each
+    carries the label gpu, so a machine with no GPU leaves them out with
+    --exclude gpu, and one with a GPU runs them alone with --include gpu.
+
+    Args:
+      name: Name of the test.
+      srcs: The sources, each .cu or .cpp, other than main.
+      main: The .cu or .cpp source that holds int main().
+      hdrs: Headers of the sources.
+      deps: As cuda_binary's.
+      includes: Include directories, relative to this package.
+      defines: Preprocessor defines.
+      cuda_flags: Flags for the .cu compiles.
+      cxx_flags: Flags for the .cpp compiles.
+      archs: The GPU generations. Defaults to the plugin's Archs.
+      device_compiler: As cuda_binary's.
+      host_compiler: As cuda_binary's.
+      rdc: As cuda_binary's.
+      dlto: As cuda_binary's.
+      compile_slots: As cuda_binary's.
+      labels: Labels of the test, after gpu.
+      timeout: Seconds the test may run for.
+      visibility: Visibility of the test.
+    """
+    binary = cuda_binary(
+        name = tag(name, "bin"),
+        srcs = srcs,
+        hdrs = hdrs,
+        archs = archs,
+        compile_slots = compile_slots,
+        cuda_flags = cuda_flags,
+        cxx_flags = cxx_flags,
+        defines = defines,
+        device_compiler = device_compiler,
+        dlto = dlto,
+        host_compiler = host_compiler,
+        includes = includes,
+        main = main,
+        rdc = rdc,
+        test_only = True,
+        deps = deps,
+    )
+
+    # The toolkit's libraries are for a program that links more of CUDA than
+    # its runtime, such as libcublas. LD_LIBRARY_PATH is where the machine
+    # keeps its driver's libcuda.so.1, when the loader does not search there.
+    return gentest(
+        name = name,
+        timeout = timeout,
+        data = {
+            "bin": [binary],
+            "toolkit": [CONFIG.CUDA.TOOLKIT],
+        },
+        labels = ["gpu"] + labels,
+        local = True,
+        no_test_output = True,
+        pass_env = ["LD_LIBRARY_PATH"],
+        sandbox = False,
+        test_cmd = 'LD_LIBRARY_PATH="$DATA_TOOLKIT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$DATA_BIN"',
+        visibility = visibility,
+    )
+
+def _check_device_compiler(rule:str, name:str, device_compiler:str):
+    """Fails unless device_compiler compiled every rdc library the target name
+    depends on: neither compiler device-links the other's objects, and a link
+    that tried would leave their device code out."""
+    for other in get_labels(name, "cuda:device_compiler:"):
+        if other != device_compiler:
+            fail(f"{rule} {name}: its device_compiler is {device_compiler}, but {other} compiled the rdc code of a dependency")
+
+def _device_link_mode(cmd:str, device_compiler:str):
+    """A pre_build that gives the device link --dlto when its dependencies were
+    compiled with it, and fails when none of them can be device-linked, only
+    some of them hold intermediate code, or another compiler made them."""
+
+    def add_dlto(name):
+        _check_device_compiler("cuda_device_link", name, device_compiler)
+        modes = get_labels(name, "cuda:")
+        if "rdc" in modes and "rdc_dlto" in modes:
+            fail(f"cuda_device_link {name}: deps mix rdc with and without dlto")
+        if "rdc_dlto" in modes:
+            set_command(name, cmd + " --dlto")
+        elif "rdc" not in modes:
+            fail(f"cuda_device_link {name}: no dependency is built with rdc")
+
+    return add_dlto
+
+def _scan_labels(cmd:str):
+    """A pre_build that gives the scan its dependencies' include directories
+    and defines, from their cc: labels: cc:inc:X becomes --isystem X and
+    cc:def:X --define X. A dependency labelled cuda:torch adds --torch. Every
+    other cc: or cuda: label is ignored."""
+
+    def add_label_flags(name):
+        labels = ["cc:" + label for label in get_labels(name, "cc:")]
+        labels += ["cuda:" + label for label in get_labels(name, "cuda:")]
+        flags = []
+        for label in labels:
+            if label.startswith("cc:inc:"):
+                flags += ["--isystem " + _quote(label.removeprefix("cc:inc:"))]
+            elif label.startswith("cc:def:"):
+                flags += ["--define " + _quote(label.removeprefix("cc:def:"))]
+            elif label == "cuda:torch":
+                flags += ["--torch"]
+        if flags:
+            set_command(name, cmd + " " + " ".join(flags))
+
+    return add_label_flags
+
+# The libraries of the torch wheel an extension is linked against, as torch's
+# cpp_extension links it.
+_TORCH_LIBRARIES = [
+    "c10",
+    "torch",
+    "torch_cpu",
+    "torch_python",
+    "c10_cuda",
+    "torch_cuda",
+]
+
+def torch_headers(name:str, torch:str, python:str, visibility:list=None):
+    """What a torch extension compiles and links against: torch's headers and
+    libraries, and CPython's headers.
+
+    A cuda_library or torch_extension with this among its deps gets, from the
+    labels it carries, the include directories, defines, nvcc flags and
+    libraries that torch's cpp_extension gives an extension.
+
+    The output is a directory `name` holding copies of torch's include/,
+    CPython's headers in python/include/ and the libraries in lib/, so that
+    the labels can name paths known when this is parsed.
+
+    Args:
+      name: Name of the rule, and of the directory it outputs.
+      torch: An unpacked torch wheel: a directory holding torch/include and
+             torch/lib.
+      python: A CPython, a directory holding include/python3.*.
+      visibility: Visibility of the rule.
+    """
+    directory = join_path(package_name(), name)
+    return genrule(
+        name = name,
+        srcs = {
+            "torch": [torch],
+            "python": [python],
+        },
+        outs = [name],
+        cmd = [
+            f'if [ ! -d "$SRCS_TORCH/torch/include" ]; then echo "torch_headers {name}: $SRCS_TORCH/torch/include is missing" >&2; exit 1; fi',
+            'set -- "$SRCS_PYTHON"/include/python3.*',
+            f'if [ $# -ne 1 ] || [ ! -d "$1" ]; then echo "torch_headers {name}: $SRCS_PYTHON/include/python3.* is missing, or is not one directory" >&2; exit 1; fi',
+            'mkdir -p "$OUT/python" "$OUT/lib"',
+            'cp -R "$SRCS_TORCH/torch/include" "$OUT/include"',
+            'cp -R "$1" "$OUT/python/include"',
+            "for library in " + " ".join(_TORCH_LIBRARIES) + '; do cp "$SRCS_TORCH/torch/lib/lib$library.so" "$OUT/lib/" || exit 1; done',
+        ],
+        labels = [
+            f"cc:inc:{directory}/include",
+            f"cc:inc:{directory}/include/torch/csrc/api/include",
+            f"cc:inc:{directory}/python/include",
+            "cc:def:TORCH_API_INCLUDE_EXTENSION_H",
+            f"cc:ld:-L{directory}/lib",
+        ] + [f"cc:ld:-l{library}" for library in _TORCH_LIBRARIES] + [
+            "cuda:torch",
+            f"cuda:python:{directory}/python/include",
+        ],
+        visibility = visibility,
+    )
+
+def torch_extension(
+        name:str,
+        srcs:list,
+        deps:list=[],
+        module:str="",
+        runpath:list=[],
+        device_compiler:str=None,
+        host_compiler:str=None,
+        visibility:list=None,
+        test_only:bool=False):
+    """A Python extension module over torch, as torch's CUDAExtension builds it.
+
+    Compiles the binding, then links it with every object of deps, and what
+    they need of its C++ libraries, into one file, <module><EXT_SUFFIX>, the
+    suffix that of the CPython torch_headers was given. The output is a
+    directory, <name>.ext, holding only that file: its name depends on the
+    CPython, so it is not known when this is parsed.
+
+    The binding names its module TORCH_EXTENSION_NAME:
+    `PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)`. Only the binding is compiled
+    with that name, so renaming the module leaves the deps' compiles cache
+    hits.
+
+    Args:
+      name: Name of the rule.
+      srcs: The binding: the .cpp or .cu sources that call PYBIND11_MODULE.
+      deps: The cuda_library targets to link in, with a torch_headers among
+            them or their own deps, the cuda_device_link of those built with
+            rdc, and any cc_library whose code they need.
+      module: The module's name. Defaults to `name`.
+      runpath: Directories the module's libraries are looked for in when it is
+               loaded, such as $ORIGIN/../torch/lib. Empty by default: a
+               module imported after torch finds torch's and CUDA's libraries
+               already loaded.
+      device_compiler: What compiles a .cu binding, nvcc or clang, and what
+                       compiled the deps built with rdc. Defaults to the
+                       plugin's DeviceCompiler.
+      host_compiler: The target of the host C++ compiler, which compiles a
+                     .cpp binding and links. Defaults to the plugin's
+                     HostCompiler.
+      visibility: Visibility of the extension.
+      test_only: True if only tests may depend on it.
+    """
+    if not srcs:
+        fail(f"torch_extension {name}: srcs must hold the binding (PYBIND11_MODULE)")
+    module = module or name
+    device_compiler = device_compiler or CONFIG.CUDA.DEVICE_COMPILER
+    host_compiler = host_compiler or CONFIG.CUDA.HOST_COMPILER
+    binding = cuda_library(
+        name = tag(name, "binding"),
+        srcs = srcs,
+        defines = [f"TORCH_EXTENSION_NAME={module}"],
+        device_compiler = device_compiler,
+        host_compiler = host_compiler,
+        test_only = test_only,
+        deps = deps,
+    )
+    tools, compilers = _compilers(f"torch_extension {name}", device_compiler, host_compiler)
+    cmd = " ".join([
+        '"$TOOLS_PLEASE_CUDA" link ' + compilers + " --module " + _quote(module) + ' --out-dir "$OUT"',
+    ] + ["--runpath " + _quote(path) for path in runpath])
+    return build_rule(
+        name = name,
+        outs = [f"{name}.ext"],
+        building_description = "Linking...",
+        cmd = cmd,
+        needs_transitive_deps = True,
+        pre_build = _link_labels(cmd, device_compiler),
+        # The archives of the C++ libraries, as in cuda_binary.
+        requires = ["cc"],
+        test_only = test_only,
+        tools = tools,
+        visibility = visibility,
+        deps = [binding] + deps,
+    )
+
+def _link_labels(cmd:str, device_compiler:str, module:bool=True):
+    """A pre_build that gives the link its dependencies' linker flags, an
+    extension module's the CPython to link for, and what it needs to link their
+    relocatable device code, from their labels: cc:ld:X becomes --ld X,
+    cc:al:X --alwayslink X, cuda:python:X --python-include X,
+    cuda:device_libs:X --device-libs X, cuda:rdc --rdc, cuda:rdc_dlto --dlto
+    and cuda:arch:X --arch X. It fails when another compiler made that device
+    code."""
+
+    def add_label_flags(name):
+        _check_device_compiler("torch_extension" if module else "cuda_binary", name, device_compiler)
+        flags = ["--ld " + _quote(flag) for flag in get_labels(name, "cc:ld:")]
+        flags += ["--alwayslink " + _quote(library) for library in get_labels(name, "cc:al:")]
+        if module:
+            flags += ["--python-include " + _quote(include) for include in get_labels(name, "cuda:python:")]
+        flags += ["--device-libs " + _quote(directory) for directory in get_labels(name, "cuda:device_libs:")]
+        flags += ["--arch " + _quote(arch) for arch in get_labels(name, "cuda:arch:")]
+        modes = get_labels(name, "cuda:")
+        if "rdc" in modes:
+            flags += ["--rdc"]
+        if "rdc_dlto" in modes:
+            flags += ["--dlto"]
+        if flags:
+            set_command(name, cmd + " " + " ".join(flags))
+
+    return add_label_flags
+
+def python_extension_package(
+        name:str,
+        distribution:str,
+        version:str,
+        srcs:list=[],
+        extensions:list=[],
+        requires:list=[],
+        visibility:list=None,
+        test_only:bool=False):
+    """A Python package with extension modules, as an installer leaves it.
+
+    The output is a directory, <name>.installed, that goes on sys.path as it
+    is: the sources at their paths in this package, each extension at the top,
+    and <distribution>-<version>.dist-info. <name>_whl is a directory,
+    <name>.dist, holding the wheel of the same tree, named for the CPython the
+    extensions are built for. A python_library or python_binary that depends
+    on this gets the tree in its .pex, which is extracted to run.
+
+    Args:
+      name: Name of the rule.
+      distribution: The distribution's name, as pip knows it.
+      version: The distribution's version.
+      srcs: The package's Python sources, and any other file it installs, all
+            of this package.
+      extensions: The torch_extension targets it holds.
+      requires: The distributions it needs, as METADATA's Requires-Dist has
+                them (torch, einops>=0.8).
+      visibility: Visibility of the package and its wheel.
+      test_only: True if only tests may depend on it.
+    """
+    prefix = package_name() + "/" if package_name() else ""
+    flags = [
+        "--distribution " + _quote(distribution),
+        "--version " + _quote(version),
+    ] + ["--requires " + _quote(requirement) for requirement in requires]
+    package = build_rule(
+        name = name,
+        tag = "package",
+        srcs = {
+            "py": srcs,
+            "extensions": extensions,
+        },
+        outs = {
+            "tree": [f"{name}.installed"],
+            "wheel": [f"{name}.dist"],
+        },
+        building_description = "Packaging...",
+        cmd = " && ".join([
+            "set --",
+            'for f in ${SRCS_PY:-}; do case "$f" in ' + _quote(prefix) + '*) set -- "$@" --py "$f=${f#' + _quote(prefix) + '}" ;; ' +
+            f'*) echo "python_extension_package {name}: $f is not in this package" >&2; exit 1 ;; esac; done',
+            'for d in ${SRCS_EXTENSIONS:-}; do set -- "$@" --extension "$d"; done',
+            'wheel="$PWD/$("$TOOLS_PLEASE_CUDA" package --out-tree "$OUTS_TREE" --out-wheel-dir "$OUTS_WHEEL" ' + " ".join(flags) + ' "$@")"',
+            'cd "$OUTS_TREE"',
+            '"$TOOLS_ARCAT" z -d -n -i . -o "$wheel"',
+        ]),
+        test_only = test_only,
+        tools = {
+            "arcat": [CONFIG.ARCAT_TOOL],
+            "please_cuda": [CONFIG.CUDA.PLEASE_CUDA_TOOL],
+        },
+    )
+    tree = f"{package}|tree"
+
+    # What python-rules collects into a .pex, as its own python_library makes
+    # it: the tree zipped at its root, so its top level is on sys.path.
+    py = build_rule(
+        name = name,
+        tag = "py",
+        srcs = [tree],
+        outs = [f".{name}.pex.zip"],
+        building_description = "Compressing...",
+        cmd = 'cd "$SRCS" && "$TOOLS_ARCAT" z -d -n -i . -o "$OUT"',
+        labels = ["py:zip-unsafe"],
+        requires = ["py"],
+        test_only = test_only,
+        tools = {
+            "arcat": [CONFIG.ARCAT_TOOL],
+        },
+    )
+    wheel = filegroup(
+        name = f"{name}_whl",
+        srcs = [f"{package}|wheel"],
+        test_only = test_only,
+        visibility = visibility,
+    )
+    return filegroup(
+        name = name,
+        srcs = [tree],
+        provides = {
+            "py": py,
+            "py_whl": wheel,
+        },
+        test_only = test_only,
+        visibility = visibility,
+    )
