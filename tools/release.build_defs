@@ -2,13 +2,13 @@
 # sha256 of each platform's binary. //package builds these same bytes from
 # source, and //package:release_hashes_test fails if they differ, so the pins
 # can be written before the release exists and checked on every change.
-PLEASE_CUDA_VERSION = "1.0.0"
+PLEASE_CUDA_VERSION = "1.1.0"
 
 PLEASE_CUDA_HASHES = {
-    "darwin_amd64": "5b775ab8283bab1cd3fa616f6118f62984a14f3f18a05159f9bef14b67767bce",
-    "darwin_arm64": "6aec463f99e039549c37ccff0415ddb0d494c84a4e649405c3502d82284b51a6",
-    "linux_amd64": "445884c4b3b3ab0e2c71e26397f82ebecb9b1d71845f706df9a37260739aa3c9",
-    "linux_arm64": "5a5c1d1d17fd3ab33e1c53d13833a8a020bf55b6be5d65a34522b26e351f4570",
+    "darwin_amd64": "48d3b70353d09c333e994c2e8cae34c22dedbba72d483d11173d1b4c499c89e6",
+    "darwin_arm64": "209591ba658f2e2a6787b3accfa0a968d105df1f28ce6667a8226e7afefe9170",
+    "linux_amd64": "49ce8e89c40f6503f9549d5ddc55df03fc598566ffa09eb7cfe0513ff38dab3b",
+    "linux_arm64": "c0c67ce037345f5dd82ad809d27042b283971507cf8a9dcd1989c5e90cdacd05",
 }
 
 # The flags please_cuda compiles with, from source and for a release alike. It

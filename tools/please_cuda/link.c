@@ -24,14 +24,19 @@ struct options {
     struct pc_list device_libs; /* directories, each the libraries given to one device link */
     struct pc_list runpaths;
     struct pc_list archs;
+    int torch; /* the module is one over torch */
     int rdc;  /* some objects hold relocatable device code */
     int dlto; /* some of those hold LTO intermediate code */
 };
 
-/* Parses link's flags; every flag but --rdc and --dlto takes a value. */
+/* Parses link's flags; every flag but --torch, --rdc and --dlto takes a value. */
 static int parse_flags(int argc, char **argv, struct options *options) {
     for (int i = 0; i < argc; i++) {
         const char *flag = argv[i];
+        if (strcmp(flag, "--torch") == 0) {
+            options->torch = 1;
+            continue;
+        }
         if (strcmp(flag, "--rdc") == 0) {
             options->rdc = 1;
             continue;
@@ -73,8 +78,10 @@ static int parse_flags(int argc, char **argv, struct options *options) {
         }
     }
     if (options->executable) {
-        if (options->module || options->python_include || options->out_dir || options->runpaths.len > 0) {
-            return pc_fail(PC_USAGE, "link: --executable takes no --module, --python-include, --out-dir or --runpath");
+        if (options->module || options->python_include || options->out_dir || options->runpaths.len > 0 ||
+            options->torch) {
+            return pc_fail(PC_USAGE, "link: --executable takes no --module, --python-include, --out-dir, --runpath or "
+                                     "--torch");
         }
         if (!pc_toolchain_complete(&options->toolchain)) {
             return pc_fail(PC_USAGE, "link: --executable needs --toolkit, --device-compiler, --host-compiler and "
@@ -86,14 +93,19 @@ static int parse_flags(int argc, char **argv, struct options *options) {
         return pc_fail(PC_USAGE, "link needs --toolkit, --device-compiler, --host-compiler, --host-root, --module "
                                  "and --out-dir");
     }
-    /* The module's name is part of a C function's, and of a file's. */
-    if (!*options->module || strspn(options->module, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_") !=
-                                 strlen(options->module)) {
-        return pc_fail(PC_USAGE, "link: the module \"%s\" is not a C identifier", options->module);
+    /* Each part of the module's name is part of a path, and the last of a C
+     * function's name too. */
+    for (const char *part = options->module; part;) {
+        size_t len = strspn(part, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_");
+        if (len == 0 || (part[len] && part[len] != '.')) {
+            return pc_fail(PC_USAGE, "link: the module \"%s\" is not a C identifier, or several joined by dots",
+                           options->module);
+        }
+        part = part[len] ? part + len + 1 : NULL;
     }
     if (!options->python_include) {
-        return pc_fail(PC_FAILED, "%s: no --python-include; is a torch_headers target among the deps?",
-                       options->module);
+        return pc_fail(PC_FAILED, "%s: no --python-include; is a %s target among the deps?", options->module,
+                       options->torch ? "torch_headers" : "python_headers");
     }
     return 0;
 }
@@ -108,13 +120,18 @@ static char *linker_argument(const char *flag) {
     return argument;
 }
 
-/* Fails unless the module's file defines PyInit_<module>, which import calls. */
-static int check_init(const char *module, const char *path) {
-    char *symbol = pc_format("PyInit_%s", module);
+/* Fails unless the module's file defines PyInit_<name>, which import calls. The
+ * name is the module's without its packages. */
+static int check_init(const struct options *options, const char *path) {
+    const char *dot = strrchr(options->module, '.');
+    const char *name = dot ? dot + 1 : options->module;
+    char *symbol = pc_format("PyInit_%s", name);
     int defined = 0;
     int status = pc_elf_defines(path, symbol, &defined);
-    if (!status && !defined) {
-        status = pc_fail(PC_FAILED, "%s: no %s; does the binding use TORCH_EXTENSION_NAME?", module, symbol);
+    if (!status && !defined && options->torch) {
+        status = pc_fail(PC_FAILED, "%s: no %s; does the binding use TORCH_EXTENSION_NAME?", options->module, symbol);
+    } else if (!status && !defined) {
+        status = pc_fail(PC_FAILED, "%s: no %s; does the binding name its module %s?", options->module, symbol, name);
     }
     free(symbol);
     return status;
@@ -177,8 +194,8 @@ static int is_below(const char *path, const struct pc_list *dirs) {
 }
 
 /* Whether path is a copy of the static CUDA runtime, which a C++ program lists
- * as a dependency. A link here names its own runtime, and an extension's is the
- * shared one. */
+ * as a dependency. A program's link here names its own, and a module over torch
+ * shares torch's. */
 static int is_runtime(const char *path) {
     const char *slash = strrchr(path, '/');
     return strcmp(slash ? slash + 1 : path, "libcudart_static.a") == 0;
@@ -208,7 +225,7 @@ static int add_libraries(const char *name, const struct options *options, const 
     }
     for (size_t i = 0; !status && i < found.len; i++) {
         const char *path = found.items[i];
-        if (is_runtime(path) || is_below(path, &options->device_libs)) {
+        if ((is_runtime(path) && (options->executable || options->torch)) || is_below(path, &options->device_libs)) {
             continue;
         }
         if (contains(&whole, path)) {
@@ -298,8 +315,15 @@ int pc_link(int argc, char **argv) {
             for (size_t i = 0; i < sizeof runtime / sizeof *runtime; i++) {
                 pc_list_add(&command, runtime[i]);
             }
-        } else {
+        } else if (options.torch) {
             pc_list_add(&command, "-lcudart");
+        } else {
+            /* Only a module that calls the runtime needs it when it is
+             * imported, and not one that has linked the static runtime. */
+            const char *runtime[] = {"-Wl,--as-needed", "-lcudart", "-Wl,--no-as-needed"};
+            for (size_t i = 0; i < sizeof runtime / sizeof *runtime; i++) {
+                pc_list_add(&command, runtime[i]);
+            }
         }
         for (size_t i = 0; i < options.runpaths.len; i++) {
             pc_list_take(&command, pc_format("-Wl,-rpath,%s", options.runpaths.items[i]));
@@ -311,7 +335,7 @@ int pc_link(int argc, char **argv) {
             status = pc_fail(exit_status, "%s: the linker exited with status %d", name, exit_status);
         }
         if (!status && !options.executable) {
-            status = check_init(options.module, out);
+            status = check_init(&options, out);
         }
         /* A failed link leaves no file behind. */
         if (status && unlink(out) != 0 && errno != ENOENT) {

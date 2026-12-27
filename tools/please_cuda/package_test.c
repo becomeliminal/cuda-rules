@@ -95,6 +95,32 @@ static void test_installed_tree(const struct goldens *goldens) {
     CHECK(wheels.len == 0);
 }
 
+/* An extension goes to its path in its own directory, among the sources of the
+ * packages that hold it, and its wheel is still for one CPython. */
+static void test_nested(void) {
+    const char *flags[] = {
+        "--py", "pkg/vector_add/__init__.py=acme/__init__.py",
+        "--extension", "pkg/nested.ext",
+        "--extension", "pkg/vector_add_ext.ext",
+    };
+    CHECK(run_package("nested", flags, sizeof flags / sizeof *flags) == 0);
+    struct pc_list files = {0};
+    test_tree("nested", &files);
+    char *listed = test_join(&files);
+    CHECK_STRING(listed, "acme/__init__.py\nacme/ops/_C.cpython-313-x86_64-linux-gnu.so\n"
+                         INFO "/METADATA\n" INFO "/RECORD\n" INFO "/WHEEL\n" INFO "/top_level.txt\n"
+                         EXTENSION_FILE "\n");
+    free(listed);
+    pc_list_free(&files);
+    struct stat info;
+    CHECK(stat("nested/acme/ops/_C.cpython-313-x86_64-linux-gnu.so", &info) == 0 && (info.st_mode & 07777) == 0755);
+    check_file("nested/" INFO "/WHEEL",
+               "Wheel-Version: 1.0\nGenerator: please_cuda\nRoot-Is-Purelib: false\nTag: cp313-cp313-linux_x86_64\n",
+               0644);
+    check_file("nested/" INFO "/top_level.txt", "acme\nvector_add_ext\n", 0644);
+    check_printed("dist/vector_add-0.1.0-cp313-cp313-linux_x86_64.whl\n");
+}
+
 /* A package with no extension: any interpreter, and a module of its own. */
 static void test_pure(void) {
     const char *flags[] = {
@@ -163,6 +189,10 @@ static void test_failures(void) {
     check_fails(none, 2, PC_FAILED, "pkg/none.ext holds 0 files; an extension's directory holds one");
     const char *two[] = {"--extension", "pkg/two.ext"};
     check_fails(two, 2, PC_FAILED, "pkg/two.ext holds 2 files; an extension's directory holds one");
+    const char *apart[] = {"--extension", "pkg/apart.ext"};
+    check_fails(apart, 2, PC_FAILED, "pkg/apart.ext holds 2 files; an extension's directory holds one");
+    const char *absent[] = {"--extension", "pkg/absent.ext"};
+    check_fails(absent, 2, PC_FAILED, "cannot list pkg/absent.ext: No such file or directory");
     const char *unnamed[] = {"--extension", "pkg/unnamed.ext"};
     check_fails(unnamed, 2, PC_FAILED, "plain.so is not named as an extension module: "
                                        "<module>.cpython-<version>-x86_64-linux-gnu.so");
@@ -223,12 +253,16 @@ int main(void) {
     CHECK(pc_mkdirs("pkg/none.ext") == 0);
     test_write("pkg/two.ext/a.cpython-313-x86_64-linux-gnu.so", "a\n", 2, 0644);
     test_write("pkg/two.ext/b.cpython-313-x86_64-linux-gnu.so", "b\n", 2, 0644);
+    test_write("pkg/nested.ext/acme/ops/_C.cpython-313-x86_64-linux-gnu.so", "nested\n", 7, 0600);
+    test_write("pkg/apart.ext/acme/a.cpython-313-x86_64-linux-gnu.so", "a\n", 2, 0644);
+    test_write("pkg/apart.ext/b.cpython-313-x86_64-linux-gnu.so", "b\n", 2, 0644);
     test_write("pkg/unnamed.ext/plain.so", "plain\n", 6, 0644);
     test_write("pkg/older.ext/older.cpython-312-x86_64-linux-gnu.so", "older\n", 6, 0644);
     /* The tree's modes do not depend on the umask. */
     umask(077);
 
     test_installed_tree(&goldens);
+    test_nested();
     test_pure();
     test_file_names();
     test_failures();

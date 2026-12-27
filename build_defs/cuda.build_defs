@@ -12,7 +12,8 @@ device code of libraries whose kernels call device functions in other files
 a test, on a machine with a GPU.
 `torch_headers`, `torch_extension` and `python_extension_package` build a torch
 extension as torch's `cpp_extension` does, an action per source, and package it
-as an installed tree and a wheel.
+as an installed tree and a wheel. `python_headers` and `python_extension` build
+one that does not use torch.
 
 `DeviceCompiler` and `HostCompiler` choose the compilers, for every target or,
 as the arguments device_compiler and host_compiler, for one.
@@ -416,7 +417,7 @@ def cuda_device_link(
 
     clang links the device code while it links the host code. With it this
     target checks that the device code links, and its object holds nothing;
-    cuda_binary and torch_extension give their own links the flags for the
+    cuda_binary and the extension rules give their own links the flags for the
     device code, and any other link of clang's relocatable objects needs them
     too (see the README).
 
@@ -431,7 +432,7 @@ def cuda_device_link(
                      plugin's HostCompiler.
       libs: Device libraries the kernels call, such as
             libnvshmem_device.a, each one file, in the order to link them. A
-            cuda_binary or torch_extension that links this target links them
+            cuda_binary or an extension that links this target links them
             too.
       visibility: Visibility of the object.
       test_only: True if only tests may depend on it.
@@ -579,7 +580,7 @@ def cuda_binary(
         cmd = cmd,
         labels = ["remote-platform-property:slots=" + str(CONFIG.CUDA.COMPILE_SLOTS)] + labels,
         needs_transitive_deps = True,
-        pre_build = _link_labels(cmd, device_compiler, module = False),
+        pre_build = _link_labels("cuda_binary", cmd, device_compiler, module = False),
         # A cc_library then gives its archive, and those of its own deps.
         requires = ["cc"],
         test_only = test_only,
@@ -731,6 +732,48 @@ _TORCH_LIBRARIES = [
     "torch_cuda",
 ]
 
+def _find_python(rule:str, name:str):
+    """Commands that make $1 the directory of the headers of the CPython
+    $SRCS_PYTHON."""
+    return [
+        'set -- "$SRCS_PYTHON"/include/python3.*',
+        f'if [ $# -ne 1 ] || [ ! -d "$1" ]; then echo "{rule} {name}: $SRCS_PYTHON/include/python3.* is missing, or is not one directory" >&2; exit 1; fi',
+    ]
+
+def python_headers(name:str, python:str, visibility:list=None):
+    """What a Python extension compiles against: CPython's headers.
+
+    A cuda_library, cc_library or python_extension with this among its deps
+    gets the include directory from the labels it carries, and a
+    python_extension the CPython it is built for. A torch_headers brings
+    CPython's headers itself.
+
+    The output is a directory `name` holding a copy of the headers in include/,
+    so that the labels can name a path known when this is parsed.
+
+    Args:
+      name: Name of the rule, and of the directory it outputs.
+      python: A CPython, a directory holding include/python3.*.
+      visibility: Visibility of the rule.
+    """
+    directory = join_path(package_name(), name)
+    return genrule(
+        name = name,
+        srcs = {
+            "python": [python],
+        },
+        outs = [name],
+        cmd = _find_python("python_headers", name) + [
+            'mkdir "$OUT"',
+            'cp -R "$1" "$OUT/include"',
+        ],
+        labels = [
+            f"cc:inc:{directory}/include",
+            f"cuda:python:{directory}/include",
+        ],
+        visibility = visibility,
+    )
+
 def torch_headers(name:str, torch:str, python:str, visibility:list=None):
     """What a torch extension compiles and links against: torch's headers and
     libraries, and CPython's headers.
@@ -760,8 +803,7 @@ def torch_headers(name:str, torch:str, python:str, visibility:list=None):
         outs = [name],
         cmd = [
             f'if [ ! -d "$SRCS_TORCH/torch/include" ]; then echo "torch_headers {name}: $SRCS_TORCH/torch/include is missing" >&2; exit 1; fi',
-            'set -- "$SRCS_PYTHON"/include/python3.*',
-            f'if [ $# -ne 1 ] || [ ! -d "$1" ]; then echo "torch_headers {name}: $SRCS_PYTHON/include/python3.* is missing, or is not one directory" >&2; exit 1; fi',
+        ] + _find_python("torch_headers", name) + [
             'mkdir -p "$OUT/python" "$OUT/lib"',
             'cp -R "$SRCS_TORCH/torch/include" "$OUT/include"',
             'cp -R "$1" "$OUT/python/include"',
@@ -786,6 +828,8 @@ def torch_extension(
         deps:list=[],
         module:str="",
         runpath:list=[],
+        cuda_flags:list=[],
+        cxx_flags:list=[],
         device_compiler:str=None,
         host_compiler:str=None,
         visibility:list=None,
@@ -796,12 +840,14 @@ def torch_extension(
     they need of its C++ libraries, into one file, <module><EXT_SUFFIX>, the
     suffix that of the CPython torch_headers was given. The output is a
     directory, <name>.ext, holding only that file: its name depends on the
-    CPython, so it is not known when this is parsed.
+    CPython, so it is not known when this is parsed. A module of a package,
+    such as acme.ops._C, is at its path there, acme/ops/_C<EXT_SUFFIX>, and
+    python_extension_package installs it there.
 
     The binding names its module TORCH_EXTENSION_NAME:
-    `PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)`. Only the binding is compiled
-    with that name, so renaming the module leaves the deps' compiles cache
-    hits.
+    `PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)`. It is the last part of the
+    module's name, as torch defines it. Only the binding is compiled with that
+    name, so renaming the module leaves the deps' compiles cache hits.
 
     Args:
       name: Name of the rule.
@@ -809,11 +855,17 @@ def torch_extension(
       deps: The cuda_library targets to link in, with a torch_headers among
             them or their own deps, the cuda_device_link of those built with
             rdc, and any cc_library whose code they need.
-      module: The module's name. Defaults to `name`.
+      module: The module's name, as Python imports it: with the packages it is
+              in, if any. Defaults to `name`.
       runpath: Directories the module's libraries are looked for in when it is
-               loaded, such as $ORIGIN/../torch/lib. Empty by default: a
+               loaded. $ORIGIN is the directory the module's own file is in, so
+               torch's libraries are in $ORIGIN/torch/lib for the module _C,
+               and in $ORIGIN/../torch/lib for acme._C. Empty by default: a
                module imported after torch finds torch's and CUDA's libraries
                already loaded.
+      cuda_flags: Flags for a .cu binding, after the plugin's
+                  DefaultCudaFlags.
+      cxx_flags: Flags for a .cpp binding, after the plugin's DefaultCxxFlags.
       device_compiler: What compiles a .cu binding, nvcc or clang, and what
                        compiled the deps built with rdc. Defaults to the
                        plugin's DeviceCompiler.
@@ -826,28 +878,112 @@ def torch_extension(
     if not srcs:
         fail(f"torch_extension {name}: srcs must hold the binding (PYBIND11_MODULE)")
     module = module or name
+    return _extension(
+        rule = "torch_extension",
+        name = name,
+        srcs = srcs,
+        cuda_flags = cuda_flags,
+        cxx_flags = cxx_flags,
+        defines = ["TORCH_EXTENSION_NAME=" + module.rpartition(".")[2]],
+        device_compiler = device_compiler,
+        host_compiler = host_compiler,
+        link_flags = ["--torch"],
+        module = module,
+        runpath = runpath,
+        test_only = test_only,
+        visibility = visibility,
+        deps = deps,
+    )
+
+def python_extension(
+        name:str,
+        srcs:list,
+        deps:list=[],
+        module:str="",
+        runpath:list=[],
+        cuda_flags:list=[],
+        cxx_flags:list=[],
+        device_compiler:str=None,
+        host_compiler:str=None,
+        visibility:list=None,
+        test_only:bool=False):
+    """A Python extension module that does not use torch.
+
+    Built as torch_extension builds one, into the same <name>.ext, but against
+    CPython's headers alone, from a python_headers. The headers of a binding
+    library such as pybind11 come from another of deps.
+
+    The binding defines PyInit_<name>, <name> the last part of the module's
+    name, as `PYBIND11_MODULE(<name>, m)` does.
+
+    A module that calls the CUDA runtime, as every one with a kernel does,
+    needs libcudart.so where it is imported, unless //toolkit:cudart_static is
+    among its deps, and its runtime is then its own. One that does not needs no
+    CUDA there.
+
+    Args:
+      name: Name of the rule.
+      srcs: The binding: the .cpp or .cu sources that define the module.
+      deps: The cuda_library and cc_library targets to link in, with a
+            python_headers among them or their own deps, the cuda_device_link
+            of those built with rdc, and what brings any other headers.
+      module: As torch_extension's.
+      runpath: As torch_extension's.
+      cuda_flags: As torch_extension's.
+      cxx_flags: As torch_extension's.
+      device_compiler: As torch_extension's.
+      host_compiler: As torch_extension's.
+      visibility: Visibility of the extension.
+      test_only: True if only tests may depend on it.
+    """
+    if not srcs:
+        fail(f"python_extension {name}: srcs must hold the binding, which defines the module")
+    return _extension(
+        rule = "python_extension",
+        name = name,
+        srcs = srcs,
+        cuda_flags = cuda_flags,
+        cxx_flags = cxx_flags,
+        defines = [],
+        device_compiler = device_compiler,
+        host_compiler = host_compiler,
+        link_flags = [],
+        module = module or name,
+        runpath = runpath,
+        test_only = test_only,
+        visibility = visibility,
+        deps = deps,
+    )
+
+def _extension(rule:str, name:str, srcs:list, deps:list, module:str, runpath:list, defines:list, link_flags:list,
+               cuda_flags:list, cxx_flags:list, device_compiler:str, host_compiler:str, visibility:list,
+               test_only:bool):
+    """The extension module that rule, torch_extension or python_extension,
+    makes. defines are the binding's, and link_flags go to please_cuda link."""
     device_compiler = device_compiler or CONFIG.CUDA.DEVICE_COMPILER
     host_compiler = host_compiler or CONFIG.CUDA.HOST_COMPILER
     binding = cuda_library(
         name = tag(name, "binding"),
         srcs = srcs,
-        defines = [f"TORCH_EXTENSION_NAME={module}"],
+        cuda_flags = cuda_flags,
+        cxx_flags = cxx_flags,
+        defines = defines,
         device_compiler = device_compiler,
         host_compiler = host_compiler,
         test_only = test_only,
         deps = deps,
     )
-    tools, compilers = _compilers(f"torch_extension {name}", device_compiler, host_compiler)
+    tools, compilers = _compilers(f"{rule} {name}", device_compiler, host_compiler)
     cmd = " ".join([
         '"$TOOLS_PLEASE_CUDA" link ' + compilers + " --module " + _quote(module) + ' --out-dir "$OUT"',
-    ] + ["--runpath " + _quote(path) for path in runpath])
+    ] + link_flags + ["--runpath " + _quote(path) for path in runpath])
     return build_rule(
         name = name,
         outs = [f"{name}.ext"],
         building_description = "Linking...",
         cmd = cmd,
         needs_transitive_deps = True,
-        pre_build = _link_labels(cmd, device_compiler),
+        pre_build = _link_labels(rule, cmd, device_compiler, module = True),
         # The archives of the C++ libraries, as in cuda_binary.
         requires = ["cc"],
         test_only = test_only,
@@ -856,8 +992,8 @@ def torch_extension(
         deps = [binding] + deps,
     )
 
-def _link_labels(cmd:str, device_compiler:str, module:bool=True):
-    """A pre_build that gives the link its dependencies' linker flags, an
+def _link_labels(rule:str, cmd:str, device_compiler:str, module:bool):
+    """A pre_build that gives the link of rule its dependencies' linker flags, an
     extension module's the CPython to link for, and what it needs to link their
     relocatable device code, from their labels: cc:ld:X becomes --ld X,
     cc:al:X --alwayslink X, cuda:python:X --python-include X,
@@ -866,7 +1002,7 @@ def _link_labels(cmd:str, device_compiler:str, module:bool=True):
     code."""
 
     def add_label_flags(name):
-        _check_device_compiler("torch_extension" if module else "cuda_binary", name, device_compiler)
+        _check_device_compiler(rule, name, device_compiler)
         flags = ["--ld " + _quote(flag) for flag in get_labels(name, "cc:ld:")]
         flags += ["--alwayslink " + _quote(library) for library in get_labels(name, "cc:al:")]
         if module:
@@ -895,8 +1031,9 @@ def python_extension_package(
     """A Python package with extension modules, as an installer leaves it.
 
     The output is a directory, <name>.installed, that goes on sys.path as it
-    is: the sources at their paths in this package, each extension at the top,
-    and <distribution>-<version>.dist-info. <name>_whl is a directory,
+    is: the sources at their paths in this package, each extension in the
+    directory of the package its module's name says, or at the top, and
+    <distribution>-<version>.dist-info. <name>_whl is a directory,
     <name>.dist, holding the wheel of the same tree, named for the CPython the
     extensions are built for. A python_library or python_binary that depends
     on this gets the tree in its .pex, which is extracted to run.
@@ -907,7 +1044,7 @@ def python_extension_package(
       version: The distribution's version.
       srcs: The package's Python sources, and any other file it installs, all
             of this package.
-      extensions: The torch_extension targets it holds.
+      extensions: The torch_extension and python_extension targets it holds.
       requires: The distributions it needs, as METADATA's Requires-Dist has
                 them (torch, einops>=0.8).
       visibility: Visibility of the package and its wheel.

@@ -1,5 +1,5 @@
 /*
- * How CPython names an extension module's file, and how a wheel holding one
+ * Where CPython finds an extension module's file, and how a wheel holding one
  * is tagged. Both follow from the interpreter's version. Linux x86_64 only.
  *
  * A version here is its major and minor numbers together, as both names write
@@ -36,16 +36,30 @@ int pc_python_version(const char *include, char **version) {
 }
 
 char *pc_python_extension_file(const char *module, const char *version) {
-    return pc_format("%s" EXT_SUFFIX_START "%s" EXT_SUFFIX_END, module, version);
+    char *file = pc_format("%s" EXT_SUFFIX_START "%s" EXT_SUFFIX_END, module, version);
+    /* Each package the module is in is a directory. */
+    for (size_t i = 0; module[i]; i++) {
+        if (file[i] == '.') {
+            file[i] = '/';
+        }
+    }
+    return file;
 }
 
 int pc_python_parse_extension_file(const char *file, char **module, char **version) {
-    const char *start = strstr(file, EXT_SUFFIX_START);
-    if (start && start > file) {
+    const char *slash = strrchr(file, '/');
+    const char *name = slash ? slash + 1 : file;
+    const char *start = strstr(name, EXT_SUFFIX_START);
+    if (start && start > name) {
         const char *digits = start + strlen(EXT_SUFFIX_START);
         size_t digits_len = strspn(digits, DIGITS);
         if (digits_len > 0 && strcmp(digits + digits_len, EXT_SUFFIX_END) == 0) {
             *module = pc_format("%.*s", (int)(start - file), file);
+            for (char *c = *module; *c; c++) {
+                if (*c == '/') {
+                    *c = '.';
+                }
+            }
             *version = pc_format("%.*s", (int)digits_len, digits);
             return 0;
         }
