@@ -15,6 +15,11 @@ extension as torch's `cpp_extension` does, an action per source, and package it
 as an installed tree and a wheel. `python_headers` and `python_extension` build
 one that does not use torch.
 
+`cuda_repo` is a third-party package, fetched and built from its source.
+`cuda_library` and the extension rules take their sources from inside it with
+`repo`, and `cuda_repo_files` is any other files of it. `cuda_repo_download` is
+source alone, such as a git submodule.
+
 `DeviceCompiler` and `HostCompiler` choose the compilers, for every target or,
 as the arguments device_compiler and host_compiler, for one.
 
@@ -89,6 +94,24 @@ def _compilers(rule:str, device_compiler:str, host_compiler:str):
     ])
     return tools, flags
 
+def _device_linker(host_compiler:str):
+    """The start of a command that runs please_cuda to link, where device code may
+    be linked: the flags of _compilers then name these paths.
+
+    nvlink writes the directories it searches into the image: the toolkit's, and
+    with clang clang's own. Where those are from the action's directory depends
+    on the package and on whether the action runs here or remotely, so the
+    action has both under links of its own, whose paths are always the same."""
+    return " && ".join([
+        'ln -s "$TOOLS_TOOLKIT" .cuda_toolkit',
+        "host_root=" + ('"$TOOLS_HOST_ROOT"' if "|" in host_compiler else '"$(dirname "$TOOLS_HOST")"'),
+        'ln -s "$host_root" .cuda_host',
+        'TOOLS_TOOLKIT=.cuda_toolkit',
+        'TOOLS_HOST=".cuda_host/${TOOLS_HOST#"$host_root"/}"',
+        'TOOLS_HOST_ROOT=.cuda_host',
+        '"$TOOLS_PLEASE_CUDA" ',
+    ])
+
 def cuda_toolkit(name:str, version:str, components:list, redist:dict, visibility:list=["PUBLIC"]):
     """A CUDA toolkit: NVIDIA's redistributable archives, merged into one directory.
 
@@ -161,6 +184,8 @@ def cuda_library(
         rdc:bool=False,
         dlto:bool=False,
         compile_slots:int=None,
+        repo:str=None,
+        exclude:list=[],
         visibility:list=None,
         test_only:bool=False):
     """Compiles .cu and .cpp sources into one object each.
@@ -221,9 +246,31 @@ def cuda_library(
                      more memory than most. Defaults to the plugin's
                      CompileSlots. Of nvcc's steps, ptx asks for it; a cubin
                      and a host ask for 1. It changes nothing locally.
+      repo: The cuda_repo the library is part of, or another target that is a
+            directory of sources. srcs, hdrs and includes are then paths in it,
+            and srcs and hdrs may be patterns, as glob takes them.
+      exclude: Patterns of files that srcs leaves out, with repo.
       visibility: Visibility of the library.
       test_only: True if only tests may depend on it.
     """
+    if repo:
+        return _in_repo("cuda_library", name, repo, visibility, test_only, deps = deps, arguments = {
+            "srcs": _glob_literal(srcs, exclude),
+            "hdrs": _glob_literal(hdrs),
+            "includes": _literal(includes),
+            "defines": _literal(defines),
+            "cuda_flags": _literal(cuda_flags),
+            "cxx_flags": _literal(cxx_flags),
+            "archs": _literal(archs),
+            "device_compiler": _literal(device_compiler),
+            "host_compiler": _literal(_label_in_repo(host_compiler) if host_compiler else None),
+            "rdc": _literal(rdc),
+            "dlto": _literal(dlto),
+            "compile_slots": _literal(compile_slots),
+        })
+
+    if exclude:
+        fail(f"cuda_library {name}: exclude is for the patterns of a repo; without one, give it to glob")
     archs = archs or CONFIG.CUDA.ARCHS
     device_compiler = device_compiler or CONFIG.CUDA.DEVICE_COMPILER
     host_compiler = host_compiler or CONFIG.CUDA.HOST_COMPILER
@@ -452,7 +499,7 @@ def cuda_device_link(
 
     # The objects are those of the deps, which please_cuda finds in the
     # sandbox.
-    cmd = '"$TOOLS_PLEASE_CUDA" dlink ' + compilers + ' --out "$OUT"'
+    cmd = _device_linker(host_compiler) + "dlink " + compilers + ' --out "$OUT"'
     for arch in archs or CONFIG.CUDA.ARCHS:
         cmd += " --arch " + _quote(arch)
 
@@ -579,7 +626,7 @@ def cuda_binary(
             deps = [library],
         )]
     tools, compilers = _compilers(f"cuda_binary {name}", device_compiler, host_compiler)
-    cmd = '"$TOOLS_PLEASE_CUDA" link ' + compilers + ' --executable "$OUT"'
+    cmd = _device_linker(host_compiler) + "link " + compilers + ' --executable "$OUT"'
     return build_rule(
         name = name,
         outs = [name],
@@ -841,6 +888,7 @@ def torch_extension(
         cxx_flags:list=[],
         device_compiler:str=None,
         host_compiler:str=None,
+        repo:str=None,
         visibility:list=None,
         test_only:bool=False):
     """A Python extension module over torch, as torch's CUDAExtension builds it.
@@ -881,6 +929,8 @@ def torch_extension(
       host_compiler: The target of the host C++ compiler, which compiles a
                      .cpp binding and links. Defaults to the plugin's
                      HostCompiler.
+      repo: The cuda_repo the binding is part of: srcs are then paths in it, or
+            patterns.
       visibility: Visibility of the extension.
       test_only: True if only tests may depend on it.
     """
@@ -898,6 +948,7 @@ def torch_extension(
         host_compiler = host_compiler,
         link_flags = ["--torch"],
         module = module,
+        repo = repo,
         runpath = runpath,
         test_only = test_only,
         visibility = visibility,
@@ -914,6 +965,7 @@ def python_extension(
         cxx_flags:list=[],
         device_compiler:str=None,
         host_compiler:str=None,
+        repo:str=None,
         visibility:list=None,
         test_only:bool=False):
     """A Python extension module that does not use torch.
@@ -942,6 +994,7 @@ def python_extension(
       cxx_flags: As torch_extension's.
       device_compiler: As torch_extension's.
       host_compiler: As torch_extension's.
+      repo: As torch_extension's.
       visibility: Visibility of the extension.
       test_only: True if only tests may depend on it.
     """
@@ -958,6 +1011,7 @@ def python_extension(
         host_compiler = host_compiler,
         link_flags = [],
         module = module or name,
+        repo = repo,
         runpath = runpath,
         test_only = test_only,
         visibility = visibility,
@@ -965,12 +1019,10 @@ def python_extension(
     )
 
 def _extension(rule:str, name:str, srcs:list, deps:list, module:str, runpath:list, defines:list, link_flags:list,
-               cuda_flags:list, cxx_flags:list, device_compiler:str, host_compiler:str, visibility:list,
-               test_only:bool):
+               cuda_flags:list, cxx_flags:list, device_compiler:str, host_compiler:str, repo:str,
+               visibility:list, test_only:bool):
     """The extension module that rule, torch_extension or python_extension,
     makes. defines are the binding's, and link_flags go to please_cuda link."""
-    device_compiler = device_compiler or CONFIG.CUDA.DEVICE_COMPILER
-    host_compiler = host_compiler or CONFIG.CUDA.HOST_COMPILER
     binding = cuda_library(
         name = tag(name, "binding"),
         srcs = srcs,
@@ -979,12 +1031,15 @@ def _extension(rule:str, name:str, srcs:list, deps:list, module:str, runpath:lis
         defines = defines,
         device_compiler = device_compiler,
         host_compiler = host_compiler,
+        repo = repo,
         test_only = test_only,
         deps = deps,
     )
+    device_compiler = device_compiler or CONFIG.CUDA.DEVICE_COMPILER
+    host_compiler = host_compiler or CONFIG.CUDA.HOST_COMPILER
     tools, compilers = _compilers(f"{rule} {name}", device_compiler, host_compiler)
     cmd = " ".join([
-        '"$TOOLS_PLEASE_CUDA" link ' + compilers + " --module " + _quote(module) + ' --out-dir "$OUT"',
+        _device_linker(host_compiler) + "link " + compilers + " --module " + _quote(module) + ' --out-dir "$OUT"',
     ] + link_flags + ["--runpath " + _quote(path) for path in runpath])
     return build_rule(
         name = name,
@@ -1036,7 +1091,8 @@ def python_extension_package(
         extensions:list=[],
         requires:list=[],
         visibility:list=None,
-        test_only:bool=False):
+        test_only:bool=False,
+        _provides:dict={}):
     """A Python package with extension modules, as an installer leaves it.
 
     The output is a directory, <name>.installed, that goes on sys.path as it
@@ -1118,10 +1174,245 @@ def python_extension_package(
     return filegroup(
         name = name,
         srcs = [tree],
-        provides = {
+        provides = _provides | {
             "py": py,
             "py_whl": wheel,
         },
         test_only = test_only,
         visibility = visibility,
+    )
+
+def _literal(value):
+    """value as a BUILD file writes it: a string, a list of them, a number, True,
+    False or None."""
+    if isinstance(value, str):
+        return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    if isinstance(value, list):
+        return "[" + ", ".join([_literal(item) for item in value]) + "]"
+    return str(value)
+
+def _glob_literal(patterns:list, exclude:list=[]):
+    """The files that match patterns, as a BUILD file writes it. A glob each: one
+    fails when it matches nothing, so a pattern or path that is wrong does too."""
+    return " + ".join(["glob(" + _literal([pattern]) + ", exclude = " + _literal(exclude) + ")" for pattern in patterns]) or "[]"
+
+def _label_in_repo(label:str):
+    """label of this BUILD file, as one in a subrepo names it: @ there is this
+    repository, and a label of another subrepo is the same."""
+    label, separator, output = label.partition("|")
+    label = canonicalise(label) + separator + output
+    return label if label.startswith("///") else "@" + label
+
+def _in_repo(rule:str, name:str, repo:str, visibility:list, test_only:bool, arguments:dict, deps:list=[],
+             subdir:str="", prefix:str=""):
+    """The target rule makes of files of repo. A pattern matches only files of the
+    BUILD file's own package, so the target is defined in a subrepo of its own:
+    repo's files, or subdir's, put in prefix, and a BUILD file that calls rule."""
+    if deps:
+        # One target that the subrepo can see, whatever the visibility of deps.
+        arguments["deps"] = _literal([_label_in_repo(filegroup(
+            name = name,
+            exported_deps = deps,
+            tag = "deps",
+            test_only = test_only,
+            visibility = ["PUBLIC"],
+        ))])
+    arguments["name"] = _literal(name)
+    arguments["visibility"] = _literal(["PUBLIC"])
+    arguments["test_only"] = _literal(test_only)
+    build_file = text_file(
+        name = name,
+        out = f"{name}.repo.build",
+        content = "\n".join(['subinclude("///cuda//build_defs:cuda")', "", rule + "("] + [
+            f"    {argument} = {value},"
+            for argument, value in arguments.items()
+        ] + [")", ""]),
+        _tag = "build_file",
+    )
+    subrepo_name = f"{name}.repo".replace("#", ".")
+    source = '"$SRCS_REPO"' + ("/" + _quote(subdir) if subdir else "")
+    destination = '"$OUT"' + ("/" + _quote(prefix) if prefix else "")
+    files = build_rule(
+        name = name,
+        tag = "repo",
+        srcs = {
+            "build_file": [build_file],
+            "repo": [repo],
+        },
+        outs = [subrepo_name],
+        # Please links an action's sources into its directory, so to move them
+        # copies nothing. The BUILD file is moved too: to copy it over one that
+        # the source has would write to repo's own.
+        cmd = " && ".join([
+            f'mkdir -p "$(dirname {destination})"',
+            f"mv {source} {destination}",
+            'mv -f "$SRCS_BUILD_FILE" "$OUT/' + CONFIG.BUILD_FILE_NAMES[0] + '"',
+        ]),
+        requires = ["cuda_repo"],
+        _subrepo = True,
+    )
+    target = subrepo(
+        name = subrepo_name,
+        dep = files,
+    ) + "//:" + name
+    return filegroup(
+        name = name,
+        # Files get paths in this package, and a library's labels and headers stay
+        # as they are.
+        srcs = [target] if rule == "filegroup" else [],
+        exported_deps = [target] if rule != "filegroup" else [],
+        test_only = test_only,
+        visibility = visibility,
+    )
+
+def cuda_repo_files(
+        name:str,
+        srcs:list,
+        repo:str,
+        exclude:list=[],
+        subdir:str="",
+        prefix:str="",
+        visibility:list=None,
+        test_only:bool=False):
+    """Files of a cuda_repo, for its data or for any other target.
+
+    Args:
+      name: Name of the rule.
+      srcs: The files: paths in subdir, or patterns, as glob takes them.
+      repo: The cuda_repo, or another target that is a directory.
+      exclude: Patterns of files that srcs leaves out.
+      subdir: The directory of repo that srcs are in. Defaults to the whole.
+      prefix: The directory to put them in: a file of srcs has the path
+              <prefix>/<its path in subdir> here, and in a package that has this
+              target as its data.
+      visibility: Visibility of the files.
+      test_only: True if only tests may depend on it.
+    """
+    return _in_repo("filegroup", name, repo, visibility, test_only, subdir = subdir, prefix = prefix, arguments = {
+        "srcs": _glob_literal(
+            [join_path(prefix, src) for src in srcs],
+            [join_path(prefix, pattern) for pattern in exclude],
+        ),
+    })
+
+def cuda_repo_download(
+        name:str,
+        git_repo:str,
+        git_revision:str,
+        hashes:list,
+        subdir:str="",
+        visibility:list=None):
+    """Downloads a commit of a GitHub repository, as one directory.
+
+    cuda_repo downloads its own source. This is for the download argument of
+    several, and for source that is no package, such as a git submodule: a
+    target whose repo is this one takes its sources from it.
+
+    Args:
+      name: Name of the rule, and of the directory.
+      git_repo: The repository, as owner/name, on GitHub. For source that is
+                elsewhere, use a remote_file with extract and out.
+      git_revision: The whole hash of a commit, or a tag.
+      hashes: The sha256 of the archive GitHub makes of it.
+      subdir: The directory of the repository to keep. Defaults to the whole.
+      visibility: Visibility of the directory.
+    """
+    owner, _, project = git_repo.partition("/")
+    if not owner or not project or "/" in project:
+        fail(f"cuda_repo_download {name}: git_repo is a GitHub repository, owner/name, not {git_repo}")
+    if not git_revision:
+        fail(f"cuda_repo_download {name}: git_revision is needed, a commit or a tag")
+
+    # The directory at the top of GitHub's archive has the tag's name without
+    # its v, and with a dash for a slash.
+    directory = git_revision.replace("/", "-")
+    if len(directory) > 1 and directory[0] == "v" and directory[1] in "0123456789":
+        directory = directory[1:]
+    return remote_file(
+        name = name,
+        extract = True,
+        hashes = hashes,
+        out = name.replace("#", "."),
+        strip_prefix = join_path(f"{project}-{directory}", subdir),
+        url = f"https://github.com/{git_repo}/archive/{git_revision}.tar.gz",
+        visibility = visibility,
+    )
+
+def cuda_repo(
+        name:str,
+        version:str,
+        git_repo:str="",
+        git_revision:str="",
+        hashes:list=[],
+        subdir:str="",
+        download:str=None,
+        srcs:list=None,
+        exclude:list=[],
+        data:list=[],
+        extensions:list=[],
+        distribution:str="",
+        requires:list=[],
+        visibility:list=["PUBLIC"]):
+    """A third-party Python package, fetched and built from its source.
+
+    Downloads the source and packages it as python_extension_package does: the
+    outputs are that rule's, the installed tree and <name>_whl. What it
+    compiles is defined beside it, by targets that name it as their repo, and
+    extensions and data name those. The package's setup.py never runs.
+
+    Args:
+      name: Name of the rule.
+      version: The distribution's version.
+      git_repo: The repository, as owner/name, on GitHub.
+      git_revision: The whole hash of a commit, or a tag.
+      hashes: The sha256 of the archive GitHub makes of it.
+      subdir: The directory of the repository the package is built from.
+              Defaults to the whole.
+      download: Instead of these four, a target that is the source, as one
+                directory: a cuda_repo_download, or a remote_file with extract
+                and out.
+      srcs: The Python sources, and any other file installed at its path in the
+            source: paths, or patterns, as glob takes them. Defaults to every
+            .py file of the directory `name`.
+      exclude: Patterns of files that srcs leaves out.
+      data: Targets whose files are installed too, at their paths in this
+            package: a cuda_repo_files, a genrule, a cc_shared_object.
+      extensions: The torch_extension and python_extension targets it holds.
+      distribution: The distribution's name, as pip knows it. Defaults to
+                    `name`.
+      requires: As python_extension_package's.
+      visibility: Visibility of the package and its wheel.
+    """
+    if download:
+        if git_repo or git_revision or hashes or subdir:
+            fail(f"cuda_repo {name}: git_repo, git_revision, hashes and subdir are for the download it makes itself; give them to {download}")
+    elif not git_repo or not git_revision or not hashes:
+        fail(f"cuda_repo {name}: give git_repo, git_revision and hashes, or download")
+    else:
+        download = cuda_repo_download(
+            name = tag(name, "download"),
+            git_repo = git_repo,
+            git_revision = git_revision,
+            hashes = hashes,
+            subdir = subdir,
+        )
+    if srcs is None:
+        srcs = [f"{name}/**/*.py"]
+    files = [cuda_repo_files(
+        name = tag(name, "files"),
+        srcs = srcs,
+        exclude = exclude,
+        repo = download,
+    )] if srcs else []
+    return python_extension_package(
+        name = name,
+        srcs = files + data,
+        distribution = distribution or name,
+        extensions = extensions,
+        requires = requires,
+        version = version,
+        visibility = visibility,
+        # A target that has this one as its repo gets the source, not the
+        # package, which may hold that target.
+        _provides = {"cuda_repo": download},
     )

@@ -20,11 +20,17 @@ Target = //plugins:zig
 
 ; The plugin under test, configured as a user would. PleaseCudaTool builds the
 ; tool from this checkout, so every test runs the code it ships with; a user's
-; defaults to the released binary (//tools:please_cuda).
+; defaults to the released binary (//tools:please_cuda). Toolkit and
+; HostCompiler are the defaults, given so that a target with a repo, whose rules
+; are ///cuda's (plugins/BUILD), compiles with //toolkit and not with
+; ///cuda//toolkit, which would be a second download of it.
 [Plugin "cuda"]
+Target = //plugins:cuda
 CudaVersion = 13.2.1
 Archs = sm_90
 PleaseCudaTool = //tools/please_cuda
+Toolkit = //toolkit
+HostCompiler = //compilers:gcc|g++
 
 [PluginDefinition]
 name = cuda

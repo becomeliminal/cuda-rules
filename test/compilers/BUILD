@@ -112,6 +112,27 @@ for pair, device_compiler, host_target, entry_point, program in _PAIRS:
         deps = [f"{_DEVICE_LINK}:api"],
     )
 
+    # Its device image is the same linked in another package: nvlink writes the
+    # directories it searches into the image, and an action's directory must not
+    # show in them.
+    gentest(
+        name = f"{pair}_directory_test",
+        data = {
+            "deeper": [f"//test/compilers/deeper:{pair}_program"],
+            "program": [f":{pair}_program"],
+            "toolkit": [CONFIG.CUDA.TOOLKIT],
+        },
+        no_test_output = True,
+        test_cmd = " && ".join([
+            'top="$PWD"',
+            "mkdir here deeper",
+            '(cd here && "$top/$DATA_TOOLKIT/bin/cuobjdump" --extract-elf all "$top/$DATA_PROGRAM")',
+            '(cd deeper && "$top/$DATA_TOOLKIT/bin/cuobjdump" --extract-elf all "$top/$DATA_DEEPER")',
+            "test $(ls here | wc -l) -eq 1",
+            "diff -r here deeper",
+        ]),
+    )
+
     # The kernel alone, and the device function it calls in a device library
     # that the device link has as libs, in a program that links both. A space
     # in the library's path must not split it.
