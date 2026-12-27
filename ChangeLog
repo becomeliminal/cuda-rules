@@ -7,6 +7,15 @@ Version 1.1.0
     * torch_extension takes cuda_flags and cxx_flags, for its binding.
     * PleaseCudaTool defaults to the released please_cuda 1.1.0.
 
+Version 1.0.1
+-------------
+    * cuda_toolkit keeps the LICENSE, LICENSE.txt and README of each component,
+      in share/licenses/<component>. They replaced one another at the top of
+      the toolkit.
+    * Two cuda_toolkits of one package may hold the same component, and one
+      whose components have no lib directory no longer has a broken lib64 link.
+    * The first build with this version downloads the toolkit again.
+
 Version 1.0.0
 -------------
     * First release: cuda_toolkit, cuda_library, cuda_device_link,

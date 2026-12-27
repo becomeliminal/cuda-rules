@@ -94,9 +94,12 @@ def cuda_toolkit(name:str, version:str, components:list, redist:dict, visibility
 
     Each component is downloaded by its own action, pinned by the sha256 the
     manifest gives it, then every archive is unpacked into the directory
-    `name`, top directory stripped, with `lib64` a link to `lib`. Static
-    libraries are left out, except the CUDA runtime's (`cuda_cudart`), which a
-    binary links statically, as nvcc does by default.
+    `name`, top directory stripped, with `lib64` a link to `lib` when there is
+    a `lib`. Static libraries are left out, except the CUDA runtime's
+    (`cuda_cudart`), which a binary links statically, as nvcc does by default.
+    Each archive has its LICENSE, LICENSE.txt and README at its top, and those
+    go to `share/licenses/<component>`, where no other component's replaces
+    them.
 
     The downloads run curl in a build action rather than remote_file. With
     remote execution a remote_file is fetched by the server, and some servers
@@ -123,18 +126,23 @@ def cuda_toolkit(name:str, version:str, components:list, redist:dict, visibility
         url = redist["components"][component]["url"]
         download = genrule(
             name = f"_{name}#{component}",
-            outs = [f"{component}.tar.xz"],
+            # Two toolkits of one package may hold the same component.
+            outs = [f"{name}.{component}.tar.xz"],
             cmd = f'curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$OUT" "{url}"',
             hashes = [redist["components"][component]["sha256"]],
         )
         downloads += [download]
         exclude = "" if component == "cuda_cudart" else " --exclude='*_static.a'"
-        unpack += [f'tar -xJf "$(location {download})" -C "$OUT" --strip-components=1{exclude}']
+        licences = f"$OUT/share/licenses/{component}"
+        unpack += [
+            f'tar -xJf "$(location {download})" -C "$OUT" --strip-components=1{exclude}',
+            f'for file in LICENSE LICENSE.txt README; do if [ -f "$OUT/$file" ]; then mkdir -p "{licences}" && mv "$OUT/$file" "{licences}/" || exit 1; fi; done',
+        ]
     return genrule(
         name = name,
         srcs = downloads,
         outs = [name],
-        cmd = unpack + ['ln -s lib "$OUT/lib64"'],
+        cmd = unpack + ['if [ -d "$OUT/lib" ]; then ln -s lib "$OUT/lib64"; fi'],
         visibility = visibility,
     )
 

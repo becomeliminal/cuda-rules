@@ -1139,7 +1139,8 @@ but:
 
 `cuda_toolkit` downloads each component's archive, pinned by sha256, and
 unpacks them into one directory, without static libraries (`*_static.a`)
-except `cuda_cudart`'s, which holds `libcudart_static.a`.
+except `cuda_cudart`'s, which holds `libcudart_static.a`. A component's own
+`LICENSE`, `LICENSE.txt` and `README` are in `share/licenses/<component>/`.
 
 `Toolkit` is the plugin's own, `//toolkit:toolkit`, unless you name another. It
 holds the compiler, the runtime and the math libraries (`libcublas`,
@@ -1173,6 +1174,25 @@ cuda_toolkit(
 ```ini
 [Plugin "cuda"]
 Toolkit = //third_party/cuda:toolkit
+```
+
+A toolkit can also hold a single component, one that `Toolkit` need not have,
+or the libraries that go beside a program where it runs. This makes a target of
+each, such as `//third_party/cuda:libcublas`:
+
+```python
+# third_party/cuda/BUILD, continued
+for component in [
+    "cuda_cupti",
+    "libcublas",
+    "libnvjitlink",
+]:
+    cuda_toolkit(
+        name = component,
+        components = [component],
+        redist = CUDA_REDIST,
+        version = "13.2.1",
+    )
 ```
 
 | Argument | Meaning |
