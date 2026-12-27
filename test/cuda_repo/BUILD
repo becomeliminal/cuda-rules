@@ -65,3 +65,43 @@ gentest(
         "printf 'Requires-Dist: %s\\n' 'torch>=2.13,<3' numpy | diff -u - requires",
     ]),
 )
+
+# The same source, given as a download.
+cuda_repo_download(
+    name = "source",
+    git_repo = "becomeliminal/cuda-rules",
+    git_revision = "v2.0.0",
+    hashes = ["03363c3f6acf317fb2465f7e445a65649512c54fdd81248f82a986c1bb250bda"],
+    subdir = "test/torch_extension",
+)
+
+cuda_repo(
+    name = "vector_add_downloaded",
+    srcs = ["vector_add/*.py"],
+    download = ":source",
+    version = "0.1.0",
+)
+
+def _write_labels(name:str):
+    labels = get_labels("//test/cuda_repo:vector_add", "cuda_repo:")
+    labels += get_labels("//test/cuda_repo:vector_add_downloaded", "cuda_repo:")
+    set_command(name, "printf '%s\\n' " + " ".join(labels) + " > \"$OUT\"")
+
+# What each is pinned at, as a rule that depends on it reads it.
+genrule(
+    name = "labels",
+    outs = ["labels"],
+    cmd = "false",
+    pre_build = _write_labels,
+    deps = [
+        ":vector_add",
+        ":vector_add_downloaded",
+    ],
+)
+
+gentest(
+    name = "labels_test",
+    data = [":labels"],
+    no_test_output = True,
+    test_cmd = "printf '%s\\n' vector_add@v2.0.0 vector_add_downloaded@0.1.0 | diff -u - \"$DATA\"",
+)

@@ -1092,6 +1092,7 @@ def python_extension_package(
         requires:list=[],
         visibility:list=None,
         test_only:bool=False,
+        _labels:list=[],
         _provides:dict={}):
     """A Python package with extension modules, as an installer leaves it.
 
@@ -1174,6 +1175,7 @@ def python_extension_package(
     return filegroup(
         name = name,
         srcs = [tree],
+        labels = _labels,
         provides = _provides | {
             "py": py,
             "py_whl": wheel,
@@ -1360,6 +1362,9 @@ def cuda_repo(
     compiles is defined beside it, by targets that name it as their repo, and
     extensions and data name those. The package's setup.py never runs.
 
+    The rule is labelled cuda_repo:<name>@<git_revision>, or with its version when
+    it is given download, for a rule that checks what a package is pinned at.
+
     Args:
       name: Name of the rule.
       version: The distribution's version.
@@ -1412,6 +1417,7 @@ def cuda_repo(
         requires = requires,
         version = version,
         visibility = visibility,
+        _labels = [f"cuda_repo:{name}@" + (git_revision or version)],
         # A target that has this one as its repo gets the source, not the
         # package, which may hold that target.
         _provides = {"cuda_repo": download},

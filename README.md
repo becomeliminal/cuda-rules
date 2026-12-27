@@ -1204,6 +1204,10 @@ their `deps`.
 its `go.mod` or `Cargo.toml`. A `setup.py` says what to compile only by being
 run, which no rule here does, so these targets are written by hand.
 
+The package has the label `cuda_repo:<name>@<git_revision>`, or its `version` in
+place of the revision when it is given `download`. Another rule can read it with
+`get_labels` in a `pre_build`, to check what the package is pinned at.
+
 | Argument | Meaning |
 | -- | -- |
 | `git_repo`, `git_revision`, `hashes` | The source: a GitHub repository, as `owner/name`, the whole hash of a commit or a tag, and the sha256 of the archive GitHub makes of it. |
