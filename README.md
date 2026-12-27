@@ -307,8 +307,8 @@ cuda_library(
 Its outputs are the objects, one for each source. `cuda_binary`,
 `torch_extension` and `python_extension` link them, and so do cc-rules'
 `cc_binary`, `cc_test` and `cc_shared_object`, given the CUDA runtime beside
-it. A `cuda_library` and a `cc_library` may depend on each other: [C++
-libraries and programs](#c-libraries-and-programs) shows both directions.
+it. A `cuda_library` and a `cc_library` may depend on each other:
+[C++ libraries and programs](#c-libraries-and-programs) shows both directions.
 
 | Argument | Meaning |
 | -- | -- |
@@ -852,6 +852,7 @@ genrule(
     srcs = [":python_archive"],
     outs = ["python"],
     cmd = 'mkdir "$OUT" && tar -xzf "$SRCS" -C "$OUT" --strip-components=1',
+    visibility = ["PUBLIC"],
 )
 
 torch_headers(
