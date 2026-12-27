@@ -12,8 +12,25 @@ _TORCH_EXTENSION = "//test/torch_extension"
 
 python_headers(
     name = "python_headers",
-    python = f"{_TORCH_EXTENSION}:python",
+    python = f"{_TORCH_EXTENSION}:python|python3",
     visibility = ["PUBLIC"],
+)
+
+# The headers are the CPython's own, all of them, though it is not where it was
+# built to be installed.
+gentest(
+    name = "python_headers_test",
+    data = {
+        "headers": [":python_headers"],
+        "python": [f"{_TORCH_EXTENSION}:python"],
+        "torch_headers": [f"{_TORCH_EXTENSION}:torch_headers"],
+    },
+    no_test_output = True,
+    test_cmd = " && ".join([
+        'test -f "$DATA_HEADERS/include/Python.h"',
+        'diff -r "$DATA_PYTHON/include/python3.13" "$DATA_HEADERS/include"',
+        'diff -r "$DATA_PYTHON/include/python3.13" "$DATA_TORCH_HEADERS/python/include"',
+    ]),
 )
 
 # pybind11's headers, those of the torch wheel the tests already download. Its
