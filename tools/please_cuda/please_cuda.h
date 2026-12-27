@@ -192,7 +192,7 @@ int pc_scan(int argc, char **argv);
 /* pc_find_files appends every regular file below dir ("." for the whole
  * sandbox) whose name ends in suffix, but for the toolkit's and the host
  * compiler's, in no particular order. A symlink to a file is one; one to a
- * directory is not followed. */
+ * directory is not followed. With no toolchain, NULL, none is left out. */
 int pc_find_files(const char *dir, const char *suffix, const struct pc_toolchain *toolchain, struct pc_list *files);
 /* pc_find_device_libs appends every file of each directory of dirs, those of
  * one directory in the order of their names: the libs of a cuda_device_link,
@@ -284,10 +284,11 @@ void pc_sha256(const unsigned char *data, size_t len, unsigned char digest[PC_SH
 /* pc_python_version reads the version from patchlevel.h in a CPython's
  * include directory. */
 int pc_python_version(const char *include, char **version);
-/* pc_python_extension_file is the name of an extension module's file:
- * <module>.cpython-313-x86_64-linux-gnu.so. */
+/* pc_python_extension_file is the path of an extension module's file below a
+ * directory of sys.path. For the module a.b it is
+ * a/b.cpython-313-x86_64-linux-gnu.so. */
 char *pc_python_extension_file(const char *module, const char *version);
-/* pc_python_parse_extension_file is the module and the version such a name
+/* pc_python_parse_extension_file is the module and the version such a path
  * holds. */
 int pc_python_parse_extension_file(const char *file, char **module, char **version);
 /* pc_python_wheel_tag is the tag of a wheel whose extensions are built for

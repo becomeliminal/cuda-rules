@@ -6,7 +6,6 @@
  */
 #include "please_cuda.h"
 
-#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -168,39 +167,24 @@ static int install_source(struct tree *tree, const char *mapping, struct pc_list
     return status;
 }
 
-/* The name of the one file an extension's directory holds. */
+/* The path below dir of the one file an extension's directory holds. */
 static int only_file(const char *dir, char **file) {
-    DIR *entries = opendir(dir);
-    if (!entries) {
-        return pc_fail(PC_FAILED, "cannot list %s: %s", dir, strerror(errno));
-    }
-    struct pc_list names = {0};
-    int status = 0;
-    errno = 0;
-    for (struct dirent *entry = readdir(entries); entry; entry = readdir(entries)) {
-        if (strcmp(entry->d_name, ".") != 0 && strcmp(entry->d_name, "..") != 0) {
-            pc_list_add(&names, entry->d_name);
-        }
-        errno = 0;
-    }
-    if (errno != 0) {
-        status = pc_fail(PC_FAILED, "cannot list %s: %s", dir, strerror(errno));
-    }
-    if (closedir(entries) != 0 && !status) {
-        status = pc_fail(PC_FAILED, "cannot list %s: %s", dir, strerror(errno));
-    }
-    if (!status && names.len != 1) {
-        status = pc_fail(PC_FAILED, "%s holds %zu files; an extension's directory holds one", dir, names.len);
+    struct pc_list files = {0};
+    int status = pc_find_files(dir, "", NULL, &files);
+    if (!status && files.len != 1) {
+        status = pc_fail(PC_FAILED, "%s holds %zu files; an extension's directory holds one", dir, files.len);
     }
     if (!status) {
-        *file = pc_strdup(names.items[0]);
+        *file = pc_strdup(files.items[0] + strlen(dir) + 1);
     }
-    pc_list_free(&names);
+    pc_list_free(&files);
     return status;
 }
 
-/* Installs the extension module in dir at the top of the tree, and adds its
- * name to top_level. *version is the CPython every extension is built for. */
+/* Installs the extension module in dir at its path there, which is in the
+ * packages its name says, and adds the first of them, or a module of no
+ * package, to top_level. *version is the CPython every extension is built
+ * for. */
 static int install_extension(struct tree *tree, const char *dir, struct pc_list *top_level, char **version) {
     char *file = NULL;
     char *module = NULL;
@@ -219,8 +203,7 @@ static int install_extension(struct tree *tree, const char *dir, struct pc_list 
         free(from);
     }
     if (!status) {
-        pc_list_take(top_level, module);
-        module = NULL;
+        pc_list_take(top_level, pc_format("%.*s", (int)strcspn(module, "."), module));
         free(*version);
         *version = built_for;
         built_for = NULL;

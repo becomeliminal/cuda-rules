@@ -40,8 +40,20 @@ static void test_names(void) {
     free(version);
     free(module);
     free(file);
+
+    /* A module of a package is in the package's directory. */
+    file = pc_python_extension_file("one.two_2._three", "314");
+    CHECK_STRING(file, "one/two_2/_three.cpython-314-x86_64-linux-gnu.so");
+    CHECK(pc_python_parse_extension_file(file, &module, &version) == 0);
+    CHECK_STRING(module, "one.two_2._three");
+    CHECK_STRING(version, "314");
+    free(version);
+    free(module);
+    free(file);
     const char *bad[] = {
         "fixture.so",
+        "one/.cpython-313-x86_64-linux-gnu.so",
+        "one.cpython-313-x86_64-linux-gnu.so/two.so",
         ".cpython-313-x86_64-linux-gnu.so",
         "fixture.cpython--x86_64-linux-gnu.so",
         "fixture.cpython-313-darwin.so",
@@ -78,10 +90,18 @@ static int run_flags(const struct test_compilers *compilers, const char *const *
     return status;
 }
 
-/* Links a module, with the flags every such link needs, then extra. */
+/* Links a module over torch, with the flags every such link needs, then
+ * extra. */
 static int run_link(const struct test_compilers *compilers, const char *module, const char *const *extra,
                     size_t extra_len) {
-    const char *base[] = {"--module", module, "--out-dir", "out"};
+    const char *base[] = {"--module", module, "--out-dir", "out", "--torch"};
+    return run_flags(compilers, base, sizeof base / sizeof *base, extra, extra_len);
+}
+
+/* Links a module that is not over torch into plain, as run_link does. */
+static int run_plain(const struct test_compilers *compilers, const char *module, const char *const *extra,
+                     size_t extra_len) {
+    const char *base[] = {"--module", module, "--out-dir", "plain"};
     return run_flags(compilers, base, sizeof base / sizeof *base, extra, extra_len);
 }
 
@@ -255,10 +275,12 @@ static void test_executable(const struct test_compilers *nvcc, const struct test
         {"--python-include", "python/include"},
         {"--out-dir", "out"},
         {"--runpath", "$ORIGIN/../lib"},
+        {"--torch", "--rdc"},
     };
     for (size_t i = 0; i < sizeof module_flags / sizeof *module_flags; i++) {
         CHECK(run_executable(nvcc, module_flags[i], 2) == PC_USAGE);
-        CHECK_STRING(pc_error, "link: --executable takes no --module, --python-include, --out-dir or --runpath");
+        CHECK_STRING(pc_error, "link: --executable takes no --module, --python-include, --out-dir, --runpath or "
+                               "--torch");
     }
     char *no_compilers[] = {"--executable", "bin/program", NULL};
     CHECK(pc_link(2, no_compilers) == PC_USAGE);
@@ -266,6 +288,49 @@ static void test_executable(const struct test_compilers *nvcc, const struct test
     const char *no_libs[] = {"--device-libs", "none"};
     CHECK(run_executable(nvcc, no_libs, 2) == PC_FAILED);
     CHECK_STRING(pc_error, "cannot list none: No such file or directory");
+}
+
+/* A module of a package goes into the package's directory, and its function is
+ * named after the last part of its name. */
+static void test_nested(const struct test_compilers *compilers, const char *tmp) {
+    const char *python[] = {"--python-include", "python/include"};
+    free(test_log(tmp));
+    CHECK(run_link(compilers, "one.two.fixture", python, 2) == 0);
+    char *want = pc_format("c++ -shared -o out/one/two/" FIXTURE_FILE " Z.o pkg/a.o pkg/b.o pkg/dir.o/d.o pkg/l.o "
+                           "pkg/sub/c.cu.o -Wl,--build-id=none -L%s/lib -lcudart\n", compilers->toolkit);
+    check_link(tmp, compilers->host, want);
+    free(want);
+    CHECK(test_exists("out/one/two/" FIXTURE_FILE));
+
+    CHECK(run_link(compilers, "fixture.other", python, 2) == PC_FAILED);
+    CHECK_STRING(pc_error, "fixture.other: no PyInit_other; does the binding use TORCH_EXTENSION_NAME?");
+    CHECK(!test_exists("out/fixture/other.cpython-313-x86_64-linux-gnu.so"));
+
+    const char *bad[] = {"", ".fixture", "fixture.", "one..fixture", "one/fixture", "one.../fixture", "one.a-b"};
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+        CHECK(run_link(compilers, bad[i], python, 2) == PC_USAGE);
+        char *message = pc_format("link: the module \"%s\" is not a C identifier, or several joined by dots", bad[i]);
+        CHECK_STRING(pc_error, message);
+        free(message);
+    }
+}
+
+/* A module that is not over torch needs the CUDA runtime only when it calls
+ * it. */
+static void test_plain(const struct test_compilers *compilers, const char *tmp) {
+    const char *python[] = {"--python-include", "python/include", "--runpath", "$ORIGIN/lib"};
+    free(test_log(tmp));
+    CHECK(run_plain(compilers, "one.fixture", python, 4) == 0);
+    char *want = pc_format("c++ -shared -o plain/one/" FIXTURE_FILE " Z.o pkg/a.o pkg/b.o pkg/dir.o/d.o pkg/l.o "
+                           "pkg/sub/c.cu.o -Wl,--build-id=none -L%s/lib -Wl,--as-needed -lcudart "
+                           "-Wl,--no-as-needed -Wl,-rpath,$ORIGIN/lib\n", compilers->toolkit);
+    check_link(tmp, compilers->host, want);
+    free(want);
+
+    CHECK(run_plain(compilers, "one.other", python, 2) == PC_FAILED);
+    CHECK_STRING(pc_error, "one.other: no PyInit_other; does the binding name its module other?");
+    CHECK(run_plain(compilers, "one.fixture", NULL, 0) == PC_FAILED);
+    CHECK_STRING(pc_error, "one.fixture: no --python-include; is a python_headers target among the deps?");
 }
 
 /* Remote execution puts the toolkit and the host compiler below the working
@@ -336,6 +401,15 @@ static void test_archives(const struct test_compilers *inside, const char *tmp) 
     check_link(tmp, inside->host, want);
     free(want);
 
+    /* One that is not over torch links the static runtime when it is given. */
+    CHECK(run_plain(inside, "fixture", module, sizeof module / sizeof *module) == 0);
+    want = pc_format("c++ -shared -o plain/" FIXTURE_FILE " pkg/a.o -Wl,--start-group pkg/libs/000-device.a "
+                     "libroot.a other/libbase.a pkg/libplugin.a pkg/libs2.a toolkit/libcudart_static.a "
+                     "-Wl,--end-group -Wl,--build-id=none -L%s/lib -Wl,--as-needed -lcudart -Wl,--no-as-needed\n",
+                     inside->toolkit);
+    check_link(tmp, inside->host, want);
+    free(want);
+
     const char *missing[] = {"--alwayslink", "pkg/libmissing.a"};
     CHECK(run_executable(inside, missing, 2) == PC_FAILED);
     CHECK_STRING(pc_error, "bin/program: pkg/libmissing.a sets alwayslink, but is not among the files to link");
@@ -367,7 +441,7 @@ static void test_failures(const struct test_compilers *compilers) {
     const char *two[] = {"--python-include", "python/include", "--python-include", "python/none"};
     check_fails(compilers, "fixture", two, 4, PC_USAGE,
                 "link: two CPythons to link for, python/include and python/none");
-    check_fails(compilers, "../fixture", python, 2, PC_USAGE, "link: the module \"../fixture\" is not a C identifier");
+    check_fails(compilers, "../fixture", python, 2, PC_USAGE, "link: the module \"../fixture\" is not a C identifier, or several joined by dots");
     const char *unknown[] = {"--bogus", "x"};
     check_fails(compilers, "fixture", unknown, 2, PC_USAGE, "link: unknown flag --bogus");
     const char *no_value[] = {"--ld"};
@@ -429,6 +503,8 @@ int main(void) {
     test_command(&nvcc, tmp);
     test_device_link(&nvcc, &clang, tmp);
     test_executable(&nvcc, &clang, tmp);
+    test_nested(&nvcc, tmp);
+    test_plain(&nvcc, tmp);
     test_failures(&nvcc);
     test_tools_inside(&inside, tmp, remote);
     test_archives(&inside, tmp);

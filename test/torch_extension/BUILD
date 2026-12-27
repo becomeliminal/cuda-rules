@@ -39,6 +39,7 @@ genrule(
     binary = True,
     cmd = 'mkdir "$OUT" && tar -xzf "$SRCS" -C "$OUT" --strip-components=1',
     entry_points = {"python3": "python/bin/python3.13"},
+    visibility = ["PUBLIC"],
 )
 
 torch_headers(

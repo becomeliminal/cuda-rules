@@ -1,3 +1,11 @@
+Version 1.1.0
+-------------
+    * link --module takes the name of a module of a package, such as a.b, and
+      writes it at its path below --out-dir. package installs it there.
+    * link --torch links a module as one over torch is linked, as every module
+      was before. Without it, a module needs the shared CUDA runtime only when
+      it calls it, and links the static one when it is among its inputs.
+
 Version 1.0.0
 -------------
     * First release, for darwin and linux on amd64 and arm64, with the

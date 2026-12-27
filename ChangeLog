@@ -1,3 +1,12 @@
+Version 1.1.0
+-------------
+    * python_extension, a Python extension module that does not use torch, and
+      python_headers, the CPython it is built for.
+    * An extension's module may be inside a package: module = "a.b" is a/b in
+      the tree and the wheel python_extension_package makes.
+    * torch_extension takes cuda_flags and cxx_flags, for its binding.
+    * PleaseCudaTool defaults to the released please_cuda 1.1.0.
+
 Version 1.0.1
 -------------
     * cuda_toolkit keeps the LICENSE, LICENSE.txt and README of each component,

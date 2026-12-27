@@ -14,8 +14,8 @@
 /* The directories of the tools: the toolkit's and the host compiler's. */
 #define TOOLS 2
 
-static int is_tool(const struct stat *info, const struct stat tools[TOOLS]) {
-    for (size_t i = 0; i < TOOLS; i++) {
+static int is_tool(const struct stat *info, const struct stat *tools) {
+    for (size_t i = 0; tools && i < TOOLS; i++) {
         if (info->st_dev == tools[i].st_dev && info->st_ino == tools[i].st_ino) {
             return 1;
         }
@@ -23,8 +23,9 @@ static int is_tool(const struct stat *info, const struct stat tools[TOOLS]) {
     return 0;
 }
 
-/* Appends the files below dir to files, as pc_find_files describes. */
-static int find_below(const char *dir, const char *suffix, const struct stat tools[TOOLS], struct pc_list *files) {
+/* Appends the files below dir to files, as pc_find_files describes. tools is
+ * NULL when no directory is left out. */
+static int find_below(const char *dir, const char *suffix, const struct stat *tools, struct pc_list *files) {
     DIR *entries = opendir(dir);
     if (!entries) {
         return pc_fail(PC_FAILED, "cannot list %s: %s", dir, strerror(errno));
@@ -70,6 +71,9 @@ static int find_below(const char *dir, const char *suffix, const struct stat too
 }
 
 int pc_find_files(const char *dir, const char *suffix, const struct pc_toolchain *toolchain, struct pc_list *files) {
+    if (!toolchain) {
+        return find_below(dir, suffix, NULL, files);
+    }
     const char *paths[TOOLS] = {toolchain->toolkit, toolchain->host_root};
     struct stat tools[TOOLS];
     for (size_t i = 0; i < TOOLS; i++) {
