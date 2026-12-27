@@ -44,7 +44,7 @@ genrule(
 
 torch_headers(
     name = "torch_headers",
-    python = ":python",
+    python = ":python|python3",
     torch = ":torch",
     visibility = ["PUBLIC"],
 )

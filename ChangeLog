@@ -1,3 +1,11 @@
+Version 2.0.0
+-------------
+    * Breaking: the python argument of torch_headers and python_headers is the
+      CPython's interpreter, which says where its headers are, and no longer
+      the directory it is in. Give the CPython's target an entry point,
+      entry_points = {"python3": "python/bin/python3.13"}, and change
+      python = ":python" to python = ":python|python3".
+
 Version 1.1.0
 -------------
     * python_extension, a Python extension module that does not use torch, and

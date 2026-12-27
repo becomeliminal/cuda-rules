@@ -40,7 +40,7 @@ plugin_repo(
     name = "cuda",
     owner = "becomeliminal",
     plugin = "cuda-rules",
-    revision = "v1.1.0",
+    revision = "v2.0.0",
 )
 ```
 
@@ -851,13 +851,15 @@ genrule(
     name = "python",
     srcs = [":python_archive"],
     outs = ["python"],
+    binary = True,
     cmd = 'mkdir "$OUT" && tar -xzf "$SRCS" -C "$OUT" --strip-components=1',
+    entry_points = {"python3": "python/bin/python3.13"},
     visibility = ["PUBLIC"],
 )
 
 torch_headers(
     name = "torch_headers",
-    python = ":python",
+    python = ":python|python3",
     torch = ":torch",
     visibility = ["PUBLIC"],
 )
@@ -952,7 +954,7 @@ The torch and the CPython that extensions are built for.
 | Argument | Meaning |
 | -- | -- |
 | `torch` | An unpacked torch wheel: a directory holding `torch/include` and `torch/lib`. |
-| `python` | A CPython: a directory holding `include/python3.*`. |
+| `python` | The interpreter of the CPython, such as `":python|python3"`. The build runs it, to ask where its headers are, so they must be installed with it. |
 
 The output is a directory holding copies of torch's headers, of the six
 libraries torch's `cpp_extension` links, and of CPython's headers. A target
@@ -961,6 +963,12 @@ with this among its deps, or its deps' deps, gets from its labels what
 the libraries, and, for `.cu` sources, the four `__CUDA_NO_*` defines and, with
 nvcc, `--expt-relaxed-constexpr`. A target's `cuda_flags` come after these, so
 `-U__CUDA_NO_HALF_OPERATORS__` there undoes that define.
+
+`python` has no default, because an extension loads only into the CPython it is
+built for. With [python-rules](https://github.com/please-build/python-rules),
+give it the interpreter your `python_binary` targets run with. Debian's and
+Ubuntu's own python will not do with the plugin's compilers: its `pyconfig.h`
+includes another, which is with the system's headers and not its own.
 
 ### `torch_extension`
 
@@ -1060,7 +1068,7 @@ genrule(
 
 python_headers(
     name = "python_headers",
-    python = "//third_party/torch:python",
+    python = "//third_party/torch:python|python3",
     visibility = ["PUBLIC"],
 )
 ```
@@ -1115,7 +1123,7 @@ The CPython that extensions are built for, when there is no
 
 | Argument | Meaning |
 | -- | -- |
-| `python` | A CPython: a directory holding `include/python3.*`. |
+| `python` | The interpreter of the CPython, such as `":python|python3"`. The build runs it, to ask where its headers are, so they must be installed with it. See [`torch_headers`](#torch_headers). |
 
 The output is a directory holding a copy of those headers. A `cuda_library` or
 a `cc_library` with this among its deps, or its deps' deps, compiles against
