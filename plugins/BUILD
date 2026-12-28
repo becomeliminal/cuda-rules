@@ -16,3 +16,11 @@ plugin_repo(
     plugin = "zig-rules",
     revision = "v0.1.2",
 )
+
+# This checkout as ///cuda, the name by which the BUILD file of a target with a
+# repo subincludes the rules.
+subrepo(
+    name = "cuda",
+    path = "",
+    plugin = True,
+)

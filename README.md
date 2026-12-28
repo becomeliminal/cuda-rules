@@ -25,6 +25,7 @@ or without.
 | [`torch_headers`](#torch_headers), [`torch_extension`](#torch_extension) | A Python extension module over torch, as torch's `CUDAExtension` builds it |
 | [`python_headers`](#python_headers), [`python_extension`](#python_extension) | A Python extension module that does not use torch |
 | [`python_extension_package`](#python_extension_package) | Those modules and their Python sources, installed and as a wheel |
+| [`cuda_repo`](#cuda_repo), [`cuda_repo_download`](#cuda_repo_download), [`cuda_repo_files`](#cuda_repo_files) | A third-party package, fetched and built from its source |
 | [`cuda_toolkit`](#cuda_toolkit) | A CUDA toolkit, from the components of NVIDIA's you name |
 
 They also link to and from the C++ libraries of
@@ -323,6 +324,7 @@ it. A `cuda_library` and a `cc_library` may depend on each other:
 | `rdc` | Compile relocatable device code, so a kernel may call a `__device__` function another `.cu` file defines. The objects link only beside a [`cuda_device_link`](#cuda_device_link) of them. |
 | `dlto` | Leave the device code as intermediate code, which the device link compiles and optimises as one program (device LTO). Needs `rdc`, and `sm_NN` archs only. |
 | `compile_slots` | For [remote execution](#remote-execution): the `slots` property each compile of this library asks for, at least 1, instead of `CompileSlots`. |
+| `repo`, `exclude` | The [`cuda_repo`](#cuda_repo) the library is part of. `srcs`, `hdrs` and `includes` are then paths in it, `srcs` and `hdrs` may be patterns, and `exclude` is what the patterns of `srcs` leave out. |
 
 ### nvcc's steps
 
@@ -980,6 +982,7 @@ includes another, which is with the system's headers and not its own.
 | `runpath` | Directories the module's libraries are looked for in when it is loaded. `$ORIGIN` is the directory its own file is in: torch's libraries are in `$ORIGIN/torch/lib` for a module `_C`, and in `$ORIGIN/../torch/lib` for `twice._C`. None by default: a module imported after `import torch` finds torch's libraries and CUDA's runtime already loaded. |
 | `cuda_flags`, `cxx_flags` | Flags for the binding, as for `cuda_library`. |
 | `device_compiler`, `host_compiler` | The [compilers](#compilers), instead of `DeviceCompiler` and `HostCompiler`: for the binding, and the link, which is the host compiler's. `deps` built with `rdc` by another device compiler fail the build. |
+| `repo` | The [`cuda_repo`](#cuda_repo) the binding is part of: `srcs` are then paths in it, or patterns. |
 
 The output is a directory, `<name>.ext`, holding one file,
 `<module>.cpython-313-x86_64-linux-gnu.so` for CPython 3.13, or
@@ -1142,6 +1145,129 @@ but:
   does, as every one with a kernel does, needs `libcudart.so`, by `runpath` or
   `LD_LIBRARY_PATH`. With `///cuda//toolkit:cudart_static` among its `deps` it
   needs the driver alone, and holds a runtime of its own.
+
+## `cuda_repo`
+
+A third-party Python package, fetched and built from its source. This is
+causal-conv1d, with the `torch_headers` of the [torch example](#torch-extensions):
+
+```python
+# third_party/cuda/BUILD
+subinclude("///cuda//build_defs:cuda")
+
+cuda_repo(
+    name = "causal_conv1d",
+    extensions = [":causal_conv1d_cuda"],
+    git_repo = "Dao-AILab/causal-conv1d",
+    git_revision = "v1.7.0",
+    hashes = ["708bacd4fb4ef6cad3999c9360e2a0f9521f556748a745b60f746b275db73c09"],
+    requires = ["torch"],
+    version = "1.7.0",
+)
+
+cuda_library(
+    name = "causal_conv1d_kernels",
+    srcs = ["csrc/*.cu"],
+    hdrs = ["csrc/*.h"],
+    cuda_flags = [
+        "-U__CUDA_NO_HALF_OPERATORS__",
+        "-U__CUDA_NO_HALF_CONVERSIONS__",
+        "-U__CUDA_NO_BFLOAT16_OPERATORS__",
+        "-U__CUDA_NO_BFLOAT16_CONVERSIONS__",
+        "--expt-relaxed-constexpr",
+        "--expt-extended-lambda",
+        "--use_fast_math",
+    ],
+    includes = ["csrc"],
+    repo = ":causal_conv1d",
+    deps = ["//third_party/torch:torch_headers"],
+)
+
+torch_extension(
+    name = "causal_conv1d_cuda",
+    srcs = ["csrc/causal_conv1d.cpp"],
+    repo = ":causal_conv1d",
+    deps = [":causal_conv1d_kernels"],
+)
+```
+
+`//third_party/cuda:causal_conv1d` is the package, with the outputs of a
+[`python_extension_package`](#python_extension_package), its wheel
+`//third_party/cuda:causal_conv1d_whl` among them.
+
+A target with `repo` takes its sources from inside the download, by path or by
+pattern, and is otherwise a target like any other: each source is an action of
+its own, and `cuda_device_link` and cc-rules' `cc_shared_object` take it among
+their `deps`.
+
+`go_repo` and `rust_repo` also write the targets that compile the source, from
+its `go.mod` or `Cargo.toml`. A `setup.py` says what to compile only by being
+run, which no rule here does, so these targets are written by hand.
+
+The package has the label `cuda_repo:<name>@<git_revision>`, or its `version` in
+place of the revision when it is given `download`. Another rule can read it with
+`get_labels` in a `pre_build`, to check what the package is pinned at.
+
+| Argument | Meaning |
+| -- | -- |
+| `git_repo`, `git_revision`, `hashes` | The source: a GitHub repository, as `owner/name`, the whole hash of a commit or a tag, and the sha256 of the archive GitHub makes of it. |
+| `subdir` | The directory of the repository the package is built from, when it is not the top. |
+| `download` | Instead of those, a target that is the source, as one directory: a [`cuda_repo_download`](#cuda_repo_download), or a `remote_file` with `extract` and `out` for a source that is not on GitHub. |
+| `srcs`, `exclude` | The Python sources, and any other file installed at its path in the source: paths or patterns, and what the patterns leave out. `<name>/**/*.py` by default. |
+| `extensions` | The `torch_extension` and `python_extension` targets the package holds. |
+| `data` | Targets whose files the package holds too, at their paths in the BUILD file's own package: a [`cuda_repo_files`](#cuda_repo_files), a `genrule`, a `cc_shared_object`. |
+| `distribution`, `version`, `requires` | As for [`python_extension_package`](#python_extension_package). `distribution` is `name` by default. |
+
+### `cuda_repo_download`
+
+Source alone, for a `repo` or a `download` to name. A git submodule, which
+GitHub's archives leave out, is one:
+
+```python
+# third_party/cuda/BUILD, continued
+cuda_repo_download(
+    name = "fmt_source",
+    git_repo = "fmtlib/fmt",
+    git_revision = "553ec11ec06fbe0beebfbb45f9dc3c9eabd83d28",
+    hashes = ["c314292789d28c3c3b420e75a7b2d1706f685f7fb63289128d46aeaea2c6be71"],
+)
+
+cuda_library(
+    name = "fmt",
+    srcs = [],
+    hdrs = ["include/**"],
+    includes = ["include"],
+    repo = ":fmt_source",
+)
+```
+
+Its arguments are `cuda_repo`'s: `git_repo`, `git_revision`, `hashes` and
+`subdir`.
+
+### `cuda_repo_files`
+
+Files of a `cuda_repo`, as a target: for its `data`, when the package holds them
+at another path than the source does, or for a `genrule` to read.
+
+```python
+# third_party/cuda/BUILD, continued
+cuda_repo_files(
+    name = "causal_conv1d_headers",
+    srcs = ["*.h"],
+    prefix = "causal_conv1d/include",
+    repo = ":causal_conv1d",
+    subdir = "csrc",
+)
+```
+
+With `data = [":causal_conv1d_headers"]`, the package holds the headers of
+`csrc` in `causal_conv1d/include`.
+
+| Argument | Meaning |
+| -- | -- |
+| `srcs`, `exclude` | Paths in `subdir`, or patterns, and what the patterns leave out. |
+| `subdir` | The directory of `repo` they are in. The whole of it by default. |
+| `prefix` | The directory to put them in. |
 
 ## `cuda_toolkit`
 
